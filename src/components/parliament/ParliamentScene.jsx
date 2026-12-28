@@ -1,0 +1,889 @@
+import { useEffect, useMemo, useState } from 'react';
+import { ArrowRight, Check, Gavel, ShieldCheck, Sparkles, Tv, Vote } from 'lucide-react';
+import { COUNTRY_MAP } from '../../data/countries';
+import { INDICATORS, formatIndicatorValue } from '../../data/indicators';
+import { MINISTRY_SEATS, SEATS, SEAT_MAP, describeSeatList } from '../../data/seats';
+import { ALIGN_BONUS, TAG_LABELS, getDirectiveChoices } from '../../data/directives';
+import { getCardForSeat } from '../../data/ministryCards';
+import {
+  CENSURE_PENALTY,
+  CONFIDENCE_BONUS,
+  VETO_COST,
+  getActiveDecision,
+  getActiveVoter,
+  getPlayerBySeat,
+  getPresident,
+  getPresidentDecision,
+  isAligned,
+} from '../../game/engine';
+import EffectChips from '../ui/EffectChips';
+import Flag from '../ui/Flag';
+import PixelAvatar from '../ui/PixelAvatar';
+import Ticker from '../ui/Ticker';
+import TipText from '../ui/TipText';
+import ParliamentBackdrop from './ParliamentBackdrop';
+
+const LETTERS = ['A', 'B', 'C'];
+
+const VOTER_GROUPS_UI = [
+  { key: 'workers', label: 'İşçiler', short: 'İŞÇ' },
+  { key: 'business', label: 'İşveren', short: 'İŞV' },
+  { key: 'retirees', label: 'Emekliler', short: 'EMK' },
+  { key: 'youth', label: 'Gençler', short: 'GNÇ' },
+  { key: 'bureaucracy', label: 'Bürokrasi', short: 'BÜRO' },
+];
+
+function VoterGroupBadges({ groups, deltaMap, compact = false }) {
+  if (!groups) return null;
+  return (
+    <div className={`flex flex-wrap gap-1 ${compact ? '' : 'gap-1.5'}`}>
+      {VOTER_GROUPS_UI.map((g) => {
+        const value = Math.round(groups[g.key] ?? 50);
+        const delta = deltaMap?.[g.key];
+        const deltaText = delta ? (delta > 0 ? `+${delta}` : `${delta}`) : null;
+        const tone = value < 35 ? 'border-[#8c3229] bg-[#3a1b18] text-[#ffb4aa]' : value < 50 ? 'border-[#8a6a1e] bg-[#3a2e12] text-[#ffd27a]' : 'border-[#3e6b3a] bg-[#1f3520] text-[#b9e7b1]';
+        return (
+          <span key={g.key} className={`inline-flex items-center gap-1 border px-1.5 py-0.5 font-crt text-[12px] leading-none ${tone}`} title={`${g.label}: ${value}/100`}>
+            <span className="font-pixel text-[6px] uppercase tracking-wide">{g.short}</span>
+            <span>{value}</span>
+            {deltaText && <span className={delta > 0 ? 'text-[#b9e7b1]' : 'text-[#ffb4aa]'}>{deltaText}</span>}
+          </span>
+        );
+      })}
+    </div>
+  );
+}
+
+const PHASE_BOARD = {
+  parliament_budget: { kicker: 'BÜTÇE PAZARLIĞI', title: 'Hazine tahsisleri masada', tag: 'Bütçe Aşaması' },
+  parliament_directive: { kicker: 'CUMHURBAŞKANI DİREKTİFİ', title: 'Yılın hattı belirleniyor', tag: 'Direktif Aşaması' },
+  parliament_president: { kicker: 'LİDER KARARI', title: 'Cumhurbaşkanı kürsüde', tag: 'Lider Kararı' },
+  parliament_decision: { kicker: 'BAKANLIK KARARI', title: 'Bakanlar imza için sırada', tag: 'Karar Aşaması' },
+  parliament_vote: { kicker: 'MECLİS OYLAMASI', title: 'Gensoru mu, güven mi?', tag: 'Oylama Aşaması' },
+  parliament_veto: { kicker: 'CUMHURBAŞKANI VETOSU', title: 'Yıllık veto hakkı masada', tag: 'Veto Aşaması' },
+  parliament_result: { kicker: 'OYLAMA SONUCU', title: 'Meclis kararını verdi', tag: 'Sonuç' },
+};
+
+function getSpeakerInfo(game) {
+  const president = getPresident(game);
+  const presidentSeat = SEAT_MAP.president;
+
+  if (game.phase === 'parliament_budget') {
+    const treasuryPlayer = getPlayerBySeat(game, 'treasury');
+    return {
+      seat: SEAT_MAP.treasury,
+      player: treasuryPlayer,
+      line: 'Yıl başı bütçe masası açık. Kimi kısmalı, kime yatırım yapmalı? Bütçe kararı sadakati ve karar etkisini belirler.',
+    };
+  }
+  if (game.phase === 'parliament_directive') {
+    return {
+      seat: presidentSeat,
+      player: president,
+      line: 'Kabineyi bu yıl hangi hatla yöneteceğiz? Direktifi seçin; bakanlar ona göre icraat yapacak.',
+    };
+  }
+  if (game.phase === 'parliament_president' || (game.phase === 'parliament_decision' && game.presidentDecisionPending)) {
+    const active = getPresidentDecision(game);
+    if (active) {
+      return {
+        seat: active.seat,
+        player: active.player,
+        line: `"${active.card.title}" masada. Lider olarak son s?z? ben s?yleyece?im.`,
+      };
+    }
+  }
+  if (game.phase === 'parliament_decision') {
+    const active = getActiveDecision(game);
+    if (active) {
+      return {
+        seat: active.seat,
+        player: active.player,
+        line: `“${active.card.title}” masamda. Üç seçenek var; kararı sıra bende.`,
+      };
+    }
+  }
+  if (game.phase === 'parliament_vote') {
+    const voter = getActiveVoter(game);
+    if (voter) {
+      return {
+        seat: voter.seat,
+        player: voter.player,
+        line: `Meclis toplandı. ${voter.weight === 2 ? 'İki oyumla' : 'Oyumla'} güven mi, gensoru mu? Karar bende.`,
+      };
+    }
+  }
+  if (game.phase === 'parliament_veto') {
+    return {
+      seat: presidentSeat,
+      player: president,
+      line: 'Gensoru kabul edildi. Yıllık veto hakkımı kullanıyor muyum? Bu karar hükümetin kaderini belirleyecek.',
+    };
+  }
+  if (game.phase === 'parliament_result') {
+    const outcome = game.parliamentResult?.outcome;
+    return {
+      seat: presidentSeat,
+      player: president,
+      line:
+        outcome === 'confidence'
+          ? 'Meclis hükümete güvendi. Şimdi söz sırada kameralarda; gazeteciler kapıda bekliyor.'
+          : outcome === 'veto'
+            ? 'Veto gensoruyu durdurdu. Bedeli barajdan düştü ama hükümet ayakta.'
+            : 'Gensoru geçti, yara büyük. Toparlanmak için anlatacak bir hikâyemiz olmalı.',
+    };
+  }
+  return { seat: presidentSeat, player: president, line: 'Meclis kürsüsü yayında.' };
+}
+
+function TurnBoard({ game, country }) {
+  const presidentPending = game.phase === 'parliament_president' || (game.phase === 'parliament_decision' && Boolean(game.presidentDecisionPending));
+  const board = presidentPending ? PHASE_BOARD.parliament_president : (PHASE_BOARD[game.phase] ?? PHASE_BOARD.parliament_directive);
+  return (
+    <div className="mx-auto mb-2.5 flex w-full max-w-4xl items-center justify-between gap-2 border-[3px] border-gold/80 bg-[#120e0b]/95 px-2.5 py-2 shadow-[4px_4px_0_rgba(0,0,0,0.55)] sm:px-4">
+      <div className="flex items-center gap-1.5" aria-hidden="true">
+        <span className="h-2.5 w-2.5 animate-blink border border-ink bg-gold" />
+        <span className="hidden h-2.5 w-2.5 border border-ink bg-gold sm:block" />
+      </div>
+      <div className="min-w-0 flex-1 text-center">
+        <div className="font-pixel text-[7px] uppercase tracking-[0.16em] text-gold sm:text-[8px]">
+          {board.kicker} <span className="text-paper/40">•</span> {game.year}. YASAMA YILI
+        </div>
+        <div className="mt-1 truncate font-serif text-lg font-black leading-none text-paper sm:text-2xl">{board.title}</div>
+      </div>
+      <div className="flex items-center gap-2">
+        <Flag code={country.flag} className="hidden w-8 sm:block" title={`${country.name} bayrağı`} />
+        <span className="hidden border-2 border-paper/25 px-2 py-1 font-pixel text-[7px] uppercase leading-none text-paper/75 md:inline-block">
+          {board.tag}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+function DirectiveSummary({ game }) {
+  const directive = game.directive;
+  return (
+    <div className="border-2 border-gold/55 bg-gold/10 p-2.5">
+      <div className="flex items-center justify-between gap-2">
+        <span className="font-pixel text-[7px] uppercase tracking-wider text-gold">Cumhurbaşkanı Direktifi</span>
+        {directive && (
+          <span className="border border-gold/50 bg-ink px-1.5 py-0.5 font-crt text-sm leading-none text-gold">
+            Uyum: {TAG_LABELS[directive.alignTag] ?? directive.alignTag}
+          </span>
+        )}
+      </div>
+      {directive ? (
+        <>
+          <div className="mt-1 font-news text-lg font-bold uppercase leading-none text-paper">{directive.title}</div>
+          <p className="mt-1 text-xs leading-snug text-paper/65">{directive.desc}</p>
+          <EffectChips className="mt-2" effects={directive.effects} baraj={directive.baraj} compact />
+          <p className="mt-1.5 text-[11px] font-medium leading-snug text-gold/90">
+            Bu etiketli bakan kararları: +{ALIGN_BONUS.capital} Siyasi Sermaye, +{ALIGN_BONUS.baraj} Baraj.
+          </p>
+        </>
+      ) : (
+        <p className="mt-1.5 text-xs leading-snug text-paper/65">
+          Henüz yayımlanmadı. Sağdaki üç hattan biri seçilecek; bakan kararlarının uyum primi buna göre belirlenecek.
+        </p>
+      )}
+    </div>
+  );
+}
+
+function CabinetStrip({ game, activeSeatId, activePlayerId }) {
+  return (
+    <div>
+      <div className="mb-1.5 flex items-center justify-between">
+        <span className="font-pixel text-[7px] uppercase tracking-wider text-paper/45">Kabine Locası</span>
+        <span className="font-crt text-sm leading-none text-paper/45">6 koltuk • sadakat görünür</span>
+      </div>
+      <div className="grid grid-cols-6 gap-1">
+        {SEATS.map((seat) => {
+          const player = getPlayerBySeat(game, seat.id);
+          const isActive = seat.id === activeSeatId;
+          const loyalty = game.seatLoyalty?.[seat.id] ?? 65;
+          const loyaltyTone = loyalty < 35 ? 'text-[#ff9d91]' : loyalty < 55 ? 'text-[#ffd27a]' : 'text-[#9bd493]';
+          return (
+            <div
+              key={seat.id}
+              title={`${seat.title} — ${player?.name ?? '—'} | Sadakat: ${loyalty}/100`}
+              className={`flex min-w-0 flex-col items-center border-2 px-0.5 pb-1 pt-1.5 ${isActive ? 'border-gold bg-gold/15' : 'border-paper/10 bg-black/25'}`}
+            >
+              <PixelAvatar variant={seat.avatar} size={28} framed={false} title={seat.short} />
+              <span className={`mt-1 w-full truncate text-center font-news text-[10px] font-bold uppercase leading-none ${isActive ? 'text-gold' : 'text-paper/65'}`}>
+                {seat.short}
+              </span>
+              <span className={`mt-0.5 w-full truncate text-center font-crt text-[12px] leading-none ${player?.id === activePlayerId ? 'text-gold' : 'text-paper/40'}`}>
+                {player?.name ?? '—'}
+              </span>
+              <span className={`mt-0.5 font-crt text-[11px] leading-none ${loyaltyTone}`}>Sad {loyalty}</span>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function StagePanel({ game, speaker, activeSeatId, activePlayerId }) {
+  const player = speaker.player;
+  return (
+    <aside className="dark-panel relative flex flex-col gap-3 bg-[#17130f]/90 p-3 sm:p-4 xl:sticky xl:top-[68px] xl:self-start">
+      <div className="speech-bubble bg-paper px-3.5 py-3 text-ink">
+        <div className="flex flex-wrap items-center justify-between gap-1.5">
+          <span className="font-pixel text-[7px] uppercase tracking-wider text-brick">{speaker.seat.title}</span>
+          <span className="font-crt text-sm leading-none text-ink/50">SÖZ: {player?.name}</span>
+        </div>
+        <p className="mt-1.5 font-elite text-[15px] leading-snug sm:text-base">{speaker.line}</p>
+      </div>
+
+      <div className="mt-3 flex items-end gap-3">
+        <div className="relative shrink-0">
+          <div className="absolute -inset-3 rounded-full bg-[radial-gradient(circle,rgba(237,193,90,0.5),transparent_68%)] blur-md" aria-hidden="true" />
+          <PixelAvatar variant={speaker.seat.avatar} size={96} className="relative z-10" title={`${player?.name} — ${speaker.seat.title}`} />
+        </div>
+        <div className="min-w-0 pb-0.5">
+          <div className="font-pixel text-[7px] uppercase tracking-[0.14em] text-gold">{speaker.seat.role}</div>
+          <div className="mt-1.5 font-serif text-2xl font-black leading-none text-paper sm:text-[28px]">{player?.name ?? '—'}</div>
+          <div className="mt-1 font-news text-base font-semibold uppercase leading-tight text-paper/70">{speaker.seat.title}</div>
+          {player && player.seatIds.length > 1 && (
+            <div className="mt-1.5 inline-block border border-paper/25 bg-black/30 px-1.5 py-1 font-crt text-sm leading-none text-gold">
+              Çifte görev: {describeSeatList(player.seatIds)}
+            </div>
+          )}
+          <div className="mt-1.5 font-crt text-base leading-none text-paper/60">
+            Siyasi Sermaye: <span className="text-gold">{player?.politicalCapital ?? 0}</span>
+            {player?.stats?.vetoUses > 0 && <span className="ml-2 text-paper/45">Veto kullanımı: {player.stats.vetoUses}</span>}
+          </div>
+        </div>
+      </div>
+
+      <DirectiveSummary game={game} />
+      <CabinetStrip game={game} activeSeatId={activeSeatId} activePlayerId={activePlayerId} />
+    </aside>
+  );
+}
+
+function OptionCard({ letter, title, description, effects, baraj, capital, aligned, badge, actionLabel, onSelect, hotkey, note, extra }) {
+  return (
+    <article
+      className={`flex h-full flex-col border-[3px] border-ink bg-[#fbf5e6] p-3 shadow-pixelSm transition-transform duration-150 hover:-translate-y-0.5 hover:shadow-pixel ${
+        aligned ? 'ring-[3px] ring-[#c28a22] ring-offset-2 ring-offset-paper' : ''
+      }`}
+    >
+      <div className="flex items-start justify-between gap-2">
+        <span className="flex h-8 w-8 shrink-0 items-center justify-center border-[3px] border-ink bg-ink font-pixel text-[11px] text-gold">{letter}</span>
+        <div className="flex flex-col items-end gap-1">
+          {aligned && (
+            <span className="inline-flex items-center gap-1 border-2 border-[#9a6b16] bg-[#f8e8b5] px-1.5 py-0.5 font-pixel text-[6px] uppercase leading-tight tracking-wide text-[#5b3e08]">
+              <Check size={9} aria-hidden="true" /> Direktife Uygun
+            </span>
+          )}
+          {badge && <span className="border-2 border-ink/25 bg-paper px-1.5 py-0.5 font-crt text-sm leading-none text-ink/65">{badge}</span>}
+        </div>
+      </div>
+      <h4 className="mt-2 font-news text-[22px] font-bold uppercase leading-[0.94] text-ink">{title}</h4>
+      <p className="mt-1.5 text-[13px] leading-snug text-ink/75">{description}</p>
+      {extra}
+      <div className="mt-2.5 border-t-2 border-dashed border-ink/20 pt-2">
+        <EffectChips effects={effects} baraj={baraj} capital={capital} compact />
+      </div>
+      {aligned && (
+        <div className="mt-2 bg-[#f8e8b5] px-2 py-1 text-[11px] font-semibold leading-snug text-[#5b3e08]">
+          Uyum primi: +{ALIGN_BONUS.capital} Siyasi Sermaye, +{ALIGN_BONUS.baraj} Baraj
+        </div>
+      )}
+      {note && <p className="mt-2 text-[11px] italic leading-snug text-ink/55">{note}</p>}
+      <div className="mt-auto pt-3">
+        <button type="button" onClick={onSelect} className="btn-pixel btn-primary w-full !py-2 !text-[9px]">
+          {actionLabel}
+          <span className="ml-0.5 inline-flex h-4 min-w-4 items-center justify-center border border-paper/50 px-1 font-pixel text-[7px] text-paper/90">{hotkey}</span>
+        </button>
+      </div>
+    </article>
+  );
+}
+
+function VoteTally({ game, showRemaining = true }) {
+  const vote = game.vote;
+  const ballots = vote?.ballots ?? [];
+  const confidence = ballots.filter((b) => b.ballot === 'confidence').reduce((sum, b) => sum + b.weight, 0);
+  const censure = ballots.filter((b) => b.ballot === 'censure').reduce((sum, b) => sum + b.weight, 0);
+  const remaining = (vote?.order?.length ?? 6) - ballots.length;
+
+  return (
+    <div className="flex flex-col border-[3px] border-ink bg-[#17130f] p-3 text-paper">
+      <div className="flex items-center justify-between gap-2 border-b border-paper/15 pb-2">
+        <span className="font-pixel text-[8px] uppercase tracking-wider text-gold">Oylama Tablosu</span>
+        <span className="font-crt text-sm leading-none text-paper/55">Toplam 7 ağırlık</span>
+      </div>
+      <div className="mt-2.5 grid grid-cols-2 gap-2">
+        <div className="border-2 border-[#4a7a45] bg-[#1f3520] p-2">
+          <div className="font-pixel text-[7px] uppercase tracking-wide text-[#9bd493]">Güven</div>
+          <div className="mt-1 font-serif text-3xl font-black leading-none text-[#b9e7b1]">{confidence}</div>
+        </div>
+        <div className="border-2 border-[#8c3229] bg-[#3a1b18] p-2">
+          <div className="font-pixel text-[7px] uppercase tracking-wide text-[#ff9d91]">Gensoru</div>
+          <div className="mt-1 font-serif text-3xl font-black leading-none text-[#ffb4aa]">{censure}</div>
+        </div>
+      </div>
+      <div className="mt-2.5 flex min-h-[24px] flex-col gap-1">
+        {ballots.length === 0 && <span className="font-crt text-base leading-tight text-paper/45">Henüz oy kullanılmadı. İlk söz Cumhurbaşkanı’nın (2 oy).</span>}
+        {ballots.map((ballot, index) => {
+          const seat = SEAT_MAP[ballot.seatId];
+          return (
+            <div key={`${ballot.seatId}-${index}`} className="flex items-center justify-between gap-2 border-b border-dashed border-paper/10 pb-1 last:border-0 last:pb-0">
+              <span className="truncate font-news text-sm font-semibold uppercase leading-none text-paper/75">
+                {seat.short} <span className="text-paper/40">• {game.players.find((p) => p.id === ballot.playerId)?.name}</span>
+              </span>
+              <span className={`inline-flex shrink-0 items-center gap-1 border px-1.5 py-0.5 font-pixel text-[7px] uppercase leading-none ${
+                ballot.ballot === 'confidence' ? 'border-[#4a7a45] bg-[#1f3520] text-[#b9e7b1]' : 'border-[#8c3229] bg-[#3a1b18] text-[#ffb4aa]'
+              }`}>
+                {ballot.ballot === 'confidence' ? 'Güven' : 'Gensoru'} • {ballot.weight} oy
+              </span>
+            </div>
+          );
+        })}
+      </div>
+      {showRemaining && remaining > 0 && (
+        <div className="mt-auto border-t border-paper/15 pt-2 font-crt text-base leading-tight text-paper/50">
+          Sırada {remaining} koltuk var. Gensoru için 4 ağırlık gerekiyor.
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function ParliamentScene({
+  game,
+  onBudget,
+  onPolicy,
+  onDirective,
+  onPresidentDecision,
+  onDecision,
+  onVote,
+  onVeto,
+  onProceedInterview,
+  onOpenAi,
+  keyboardEnabled = true,
+}) {
+  const country = COUNTRY_MAP[game.countryId];
+  const speaker = getSpeakerInfo(game);
+  const directiveOptions = useMemo(() => getDirectiveChoices(game.year), [game.year]);
+  const [budgetDraft, setBudgetDraft] = useState(() => {
+    const base = {};
+    for (const seatId of ['treasury','trade','interior','foreign','education']) {
+      base[seatId] = game.budget?.allocations?.[seatId]?.level ?? 'normal';
+    }
+    return base;
+  });
+  const [policyDraft, setPolicyDraft] = useState(() => ({ ...(game.policySettings || {}) }));
+  useEffect(() => {
+    if (game.phase === 'parliament_budget') {
+      const base = {};
+      for (const seatId of ['treasury','trade','interior','foreign','education']) base[seatId] = game.budget?.allocations?.[seatId]?.level ?? 'normal';
+      setBudgetDraft(base);
+      setPolicyDraft({ ...(game.policySettings || {}) });
+    }
+  }, [game.phase, game.year]);
+  const presidentPending = game.phase === 'parliament_president' || (game.phase === 'parliament_decision' && Boolean(game.presidentDecisionPending));
+  const activePresidentDecision = presidentPending ? getPresidentDecision(game) : null;
+  const activeDecision = game.phase === 'parliament_decision' && !presidentPending ? getActiveDecision(game) : null;
+  const activeVoter = game.phase === 'parliament_vote' ? getActiveVoter(game) : null;
+  const activeSeatId = activePresidentDecision?.seatId ?? activeDecision?.seatId ?? activeVoter?.seatId ?? 'president';
+
+  const triggerHotkey = (key) => {
+    const index = LETTERS.indexOf(key.toUpperCase());
+    if (index < 0) return;
+    if (game.phase === 'parliament_directive') {
+      const option = directiveOptions[index];
+      if (option) onDirective(option.id);
+    } else if (presidentPending) {
+      const option = activePresidentDecision?.card?.options?.[index];
+      if (option) onPresidentDecision(option.id);
+    } else if (game.phase === 'parliament_decision') {
+      const option = activeDecision?.card?.options?.[index];
+      if (option) onDecision(option.id);
+    } else if (game.phase === 'parliament_vote') {
+      if (index === 0) onVote('confidence');
+      if (index === 1) onVote('censure');
+    } else if (game.phase === 'parliament_veto') {
+      if (index === 0) onVeto(true);
+      if (index === 1) onVeto(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!keyboardEnabled) return undefined;
+    const handler = (event) => {
+      if (event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
+      const tag = event.target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      const key = event.key.toLowerCase();
+      if (!['a', 'b', 'c'].includes(key)) return;
+      const blocked = ['parliament_directive', 'parliament_president', 'parliament_decision', 'parliament_vote', 'parliament_veto'];
+      if (!blocked.includes(game.phase)) return;
+      if (key === 'c' && !['parliament_directive', 'parliament_president', 'parliament_decision'].includes(game.phase)) return;
+      event.preventDefault();
+      triggerHotkey(key);
+    };
+    window.addEventListener('keydown', handler);
+    return () => window.removeEventListener('keydown', handler);
+  }, [keyboardEnabled, game.phase, activeDecision, activePresidentDecision, activeVoter, directiveOptions, onDirective, onPresidentDecision, onDecision, onVote, onVeto]);
+
+  const tickerItems = useMemo(() => {
+    const items = [];
+    items.push({ text: `${country.name} • ${game.year}. yasama yılı • İktidar Barajı ${Math.round(game.powerThreshold)}/100` });
+    if (game.directive) items.push({ text: `Cumhurbaşkanı direktifi: “${game.directive.title}” yürürlükte`, hot: true });
+    if (presidentPending && activePresidentDecision) {
+      items.push({ text: `Lider karar?: ${activePresidentDecision.player.name} ? ${activePresidentDecision.card.title}`, hot: true });
+    }
+    if (game.phase === 'parliament_decision' && activeDecision) {
+      items.push({ text: `Sıradaki imza: ${activeDecision.seat.title} — ${activeDecision.player.name}`, hot: true });
+    }
+    if (game.phase === 'parliament_vote' && activeVoter) {
+      items.push({ text: `Oylama sırası: ${activeVoter.seat.title} — ${activeVoter.player.name} (${activeVoter.weight} oy)`, hot: true });
+    }
+    if (game.phase === 'parliament_veto') items.push({ text: 'Gensoru kabul edildi! Cumhurbaşkanı’nın yıllık veto hakkı masada', hot: true });
+    if (game.phase === 'parliament_result') items.push({ text: `Meclis sonucu: ${game.parliamentResult?.outcome === 'confidence' ? 'Güven oyu' : game.parliamentResult?.outcome === 'veto' ? 'Veto' : 'Gensoru kabul'}`, hot: true });
+    items.push({ text: `Enflasyon ${formatIndicatorValue('inflation', game.indicators.inflation)} • GSYH ${formatIndicatorValue('gdp', game.indicators.gdp)} • Halk Desteği ${formatIndicatorValue('support', game.indicators.support)}` });
+    items.push({ text: 'Kulis notu: Direktifle uyumlu bakan kararları +2 Baraj, +1 Siyasi Sermaye kazandırır' });
+    items.push({ text: 'Terimlerin üzerine gelin veya dokunun: kısa açıklamalar açılır' });
+    return items;
+  }, [country.name, game.year, game.powerThreshold, game.directive, game.phase, game.parliamentResult, game.indicators, activeDecision, activePresidentDecision, activeVoter]);
+
+  return (
+    <div className="scene-enter relative min-h-[100svh] w-full overflow-hidden bg-[#1a1110]">
+      <ParliamentBackdrop flagCode={country.flag} />
+
+      <div className="relative z-20 mx-auto flex min-h-[100svh] w-full max-w-[1500px] flex-col px-2.5 pb-0 pt-[92px] sm:px-4 sm:pt-[96px] lg:px-5 lg:pt-[64px]">
+        <TurnBoard game={game} country={country} />
+
+                {game.lastEffectChain && (
+          <div className="mx-auto mb-2.5 w-full max-w-4xl border-2 border-gold/50 bg-[#1b160f]/95 px-3 py-2 shadow-[3px_3px_0_rgba(0,0,0,0.45)]">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <span className="font-pixel text-[7px] uppercase tracking-wider text-gold">Etki Zinciri</span>
+              <span className="font-crt text-sm leading-tight text-paper/85">{game.lastEffectChain.source}</span>
+              <span className="text-paper/35">-&gt;</span>
+              <span className="font-crt text-sm leading-tight text-[#9bd493]">{game.lastEffectChain.immediate}</span>
+              {game.lastEffectChain.delayed && (
+                <>
+                  <span className="text-paper/35">-&gt;</span>
+                  <span className="font-crt text-sm leading-tight text-[#ffcc80]">{game.lastEffectChain.delayed}</span>
+                </>
+              )}
+            </div>
+          </div>
+        )}
+
+        {game.voterGroups && (
+          <div className="mx-auto mb-2.5 w-full max-w-4xl border-2 border-paper/15 bg-[#120e0b]/90 px-3 py-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-pixel text-[7px] uppercase tracking-wider text-paper/55">Seçmen Blokları</span>
+              {game.lastVoterDelta?.reason && <span className="font-crt text-[12px] leading-none text-paper/40">Son tepki: {game.lastVoterDelta.reason}</span>}
+            </div>
+            <div className="mt-1.5">
+              <VoterGroupBadges groups={game.voterGroups} deltaMap={game.lastVoterDelta?.groups} compact />
+            </div>
+          </div>
+        )}
+
+        <div className="grid flex-1 items-start gap-3 xl:grid-cols-[330px_minmax(0,1fr)]">
+          <StagePanel game={game} speaker={speaker} activeSeatId={activeSeatId} activePlayerId={speaker.player?.id} />
+
+          {/* SAĞ ÇALIŞMA ALANI */}
+
+          {game.phase === 'parliament_budget' && (
+            <section className="paper-panel p-3 sm:p-4" aria-label="Bütçe pazarlığı">
+              <div className="flex flex-wrap items-end justify-between gap-2 border-b-[3px] border-ink pb-3">
+                <div>
+                  <div className="kicker">Yıl Başı Bütçe Pazarlığı • Hazine & Ekonomi</div>
+                  <h2 className="mt-1 font-serif text-[28px] font-black leading-none sm:text-4xl">Bütçe tahsisleri ve politika kademeleri</h2>
+                  <p className="mt-1.5 max-w-2xl text-sm leading-snug text-ink/70">
+                    Hazine her bakanlığa <strong>Kıs / Normal / Yüksek</strong> bütçe verir. Kısılan bakanlığın karar etkisi törpülenir ve sadakati düşer; yüksek bütçe sadakati artırır ama yıl sonunda bütçe açığı faturası doğurabilir.
+                  </p>
+                </div>
+                <div className="border-2 border-ink bg-[#fbf5e6] px-2.5 py-2 font-crt text-base leading-tight text-ink/65">
+                  {game.year}. yıl başı<br /><span className="text-ink/45">Hazine onayı gerekir</span>
+                </div>
+              </div>
+
+              <div className="mt-3 grid gap-2.5">
+                {['treasury','trade','interior','foreign','education'].map((seatId) => {
+                  const seat = SEAT_MAP[seatId];
+                  const player = game.players.find((p) => p.seatIds.includes(seatId));
+                  const req = game.budget?.requests?.[seatId] ?? 'normal';
+                  const level = budgetDraft[seatId] ?? 'normal';
+                  const policyDef = { treasury:{title:'Mali Duruş',options:[{id:'austerity',label:'Kemer Sıkma'},{id:'balanced',label:'Dengeli'},{id:'expansion',label:'Genişleme'}]}, trade:{title:'Ticaret Hattı',options:[{id:'protection',label:'Korumacı'},{id:'balanced',label:'Dengeli'},{id:'open',label:'Serbestleşme'}]}, interior:{title:'İç Güvenlik',options:[{id:'hardline',label:'Sert Güvenlik'},{id:'balanced',label:'Dengeli'},{id:'liberal',label:'Özgürlükçü'}]}, foreign:{title:'Dış Politika',options:[{id:'inward',label:'İçe Dönük'},{id:'balanced',label:'Dengeli'},{id:'outward',label:'Dışa Açık'}]}, education:{title:'Sosyal Politika',options:[{id:'saving',label:'Tasarruf'},{id:'balanced',label:'Dengeli'},{id:'invest',label:'Yatırım'}]} }[seatId];
+                  const policyValue = policyDraft[seatId] ?? game.policySettings?.[seatId] ?? 'balanced';
+                  return (
+                    <div key={seatId} className="border-2 border-ink bg-[#fbf5e6] p-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="font-pixel text-[7px] uppercase tracking-wider text-brick">{seat.title}</div>
+                          <div className="font-news text-lg font-bold uppercase leading-none text-ink">{player?.name ?? '—'} <span className="text-ink/40">• Talep: {req === 'boost' ? 'Yüksek' : req === 'cut' ? 'Kıs' : 'Normal'}</span></div>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          {['cut','normal','boost'].map((lvl) => (
+                            <button key={lvl} type="button" onClick={() => setBudgetDraft((d) => ({ ...d, [seatId]: lvl }))} className={`border-2 px-2 py-1 font-pixel text-[7px] uppercase ${level===lvl ? 'border-ink bg-ink text-gold' : 'border-ink/25 bg-paper text-ink/70 hover:bg-white'}`}>
+                              {lvl==='cut'?'Kıs':lvl==='boost'?'Yüksek':'Normal'}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <div className="mt-2 flex flex-wrap items-center gap-2">
+                        <span className="font-crt text-sm text-ink/55">Politika kademesi:</span>
+                        {policyDef.options.map((opt) => (
+                          <button key={opt.id} type="button" onClick={() => { setPolicyDraft((d) => ({ ...d, [seatId]: opt.id })); onPolicy?.(seatId, opt.id); }} className={`border px-2 py-0.5 font-crt text-sm ${policyValue===opt.id ? 'border-teal bg-teal/10 text-teal' : 'border-ink/20 bg-white/60 text-ink/60 hover:bg-white'}`}>
+                            {opt.label}
+                          </button>
+                        ))}
+                        <span className="ml-auto font-crt text-sm text-ink/45">Sadakat: {game.seatLoyalty?.[seatId] ?? 65}</span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs leading-snug text-ink/60">Not: Bütçe kısıntısı ilgili bakanın bu yılki karar etkisini törpüler. Yüksek bütçe 1 yıl sonra küçük bütçe açığı faturası oluşturabilir.</p>
+                <button type="button" onClick={() => onBudget?.({ allocations: Object.fromEntries(Object.entries(budgetDraft).map(([k,v]) => [k, { level: v, condition: null, note: 'Hazine onayı' }])) })} className="btn-pixel btn-primary !py-3">
+                  Bütçeyi Onayla ve Direktife Geç
+                </button>
+              </div>
+            </section>
+          )}
+          {game.phase === 'parliament_directive' && (
+            <section className="paper-panel p-3 sm:p-4" aria-label="Cumhurbaşkanı direktifi seçimi">
+              <div className="flex flex-wrap items-end justify-between gap-2 border-b-[3px] border-ink pb-3">
+                <div>
+                  <div className="kicker">Cumhurbaşkanı Direktifi • {speaker.player?.name}</div>
+                  <h2 className="mt-1 font-serif text-[28px] font-black leading-none sm:text-4xl">Yılın hattını seç</h2>
+                  <p className="mt-1.5 max-w-2xl text-sm leading-snug text-ink/70">
+                    Direktif, yıl boyunca bakanlık kararlarının yönünü belirler. Aynı etiketi taşıyan kararlar <strong>uyum primi</strong> kazandırır.
+                    Her yıl üç farklı hat masaya gelir; seçim Cumhurbaşkanı’na aittir.
+                  </p>
+                </div>
+                <div className="hidden items-center gap-2 border-2 border-ink bg-[#fbf5e6] px-2.5 py-2 sm:flex">
+                  <Flag code={country.flag} className="w-9" />
+                  <div className="font-crt text-base leading-tight text-ink/65">
+                    {country.name}
+                    <br />
+                    <span className="text-ink/45">{game.year}/{game.termYears}. yıl</span>
+                  </div>
+                </div>
+              </div>
+              <div className="mt-3 grid gap-2.5 md:grid-cols-3">
+                {directiveOptions.map((directive, index) => (
+                  <OptionCard
+                    key={directive.id}
+                    letter={LETTERS[index]}
+                    title={directive.title}
+                    description={<TipText text={directive.desc} />}
+                    effects={directive.effects}
+                    baraj={directive.baraj}
+                    capital={0}
+                    badge={`Uyum etiketi: ${TAG_LABELS[directive.alignTag] ?? directive.alignTag}`}
+                    note={`Bu yıl “${TAG_LABELS[directive.alignTag] ?? directive.alignTag}” etiketli bakan kararları ekstra +${ALIGN_BONUS.capital} Sermaye ve +${ALIGN_BONUS.baraj} Baraj kazandırır.`}
+                    actionLabel="Direktifi Yayımla"
+                    hotkey={LETTERS[index]}
+                    onSelect={() => onDirective(directive.id)}
+                  />
+                ))}
+              </div>
+            </section>
+          )}
+
+          {presidentPending && activePresidentDecision && (
+            <section className="paper-panel p-3 sm:p-4" aria-label="Cumhurba?kan? lider karar?">
+              <div className="flex flex-wrap items-start justify-between gap-3 border-b-[3px] border-ink pb-3">
+                <div className="min-w-0">
+                  <div className="kicker">
+                    {activePresidentDecision.seat.title} ? Lider Karar?: {activePresidentDecision.player.name}
+                  </div>
+                  <h2 className="mt-1 font-serif text-[28px] font-black leading-none sm:text-[34px]">
+                    <TipText text={activePresidentDecision.card.title} />
+                  </h2>
+                  <p className="mt-2 max-w-2xl text-sm leading-snug text-ink/75">
+                    <TipText text={activePresidentDecision.card.context} />
+                  </p>
+                </div>
+                <div className="flex shrink-0 flex-col items-end gap-1.5">
+                  <span className="inline-flex items-center gap-1.5 border-2 border-ink bg-ink px-2 py-1 font-pixel text-[7px] uppercase tracking-wider text-gold">
+                    Cumhurba?kan? Karar?
+                  </span>
+                  <span className="border-2 border-ink/25 bg-[#fbf5e6] px-2 py-1 font-crt text-sm leading-none text-ink/60">
+                    Direktif sonras? ? Bakanl?klardan ?nce
+                  </span>
+                </div>
+              </div>
+              <div className="mt-3 grid gap-2.5 md:grid-cols-3">
+                {activePresidentDecision.card.options.map((option, index) => {
+                  const aligned = isAligned(option, game.directive);
+                  const totalBaraj = (option.baraj ?? 0) + (aligned ? ALIGN_BONUS.baraj : 0);
+                  const totalCapital = (option.capital ?? 0) + (aligned ? ALIGN_BONUS.capital : 0);
+                  return (
+                    <OptionCard
+                      key={option.id}
+                      letter={LETTERS[index]}
+                      title={option.label}
+                      description={<TipText text={option.text} />}
+                      effects={option.effects}
+                      baraj={totalBaraj}
+                      capital={totalCapital}
+                      aligned={aligned}
+                      badge={game.directive ? `Etiket: ${option.tags.map((tag) => TAG_LABELS[tag] ?? tag).join(' / ')}` : null}
+                      actionLabel="Bu Karar? Uygula"
+                      hotkey={LETTERS[index]}
+                      onSelect={() => onPresidentDecision(option.id)}
+                    />
+                  );
+                })}
+              </div>
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-ink/60">
+                <span>
+                  Karar <strong>{activePresidentDecision.player.name}</strong> ad?na uygulan?r; etkiler an?nda 8 g?stergeye ve ?ktidar Baraj??na i?lenir.
+                </span>
+                <span className="font-crt text-base leading-none">Klavye: A / B / C</span>
+              </div>
+            </section>
+          )}
+
+          {game.phase === 'parliament_decision' && activeDecision && (
+            <section className="paper-panel p-3 sm:p-4" aria-label="Bakanlık kararı">
+              <div className="flex flex-wrap items-start justify-between gap-3 border-b-[3px] border-ink pb-3">
+                <div className="min-w-0">
+                  <div className="kicker">
+                    {activeDecision.seat.title} • Sıra: {activeDecision.player.name}
+                  </div>
+                  <h2 className="mt-1 font-serif text-[28px] font-black leading-none sm:text-[34px]">
+                    <TipText text={activeDecision.card.title} />
+                  </h2>
+                  <p className="mt-2 max-w-2xl text-sm leading-snug text-ink/75">
+                    <TipText text={activeDecision.card.context} />
+                  </p>
+                </div>
+                <div className="flex shrink-0 flex-col items-end gap-1.5">
+                  <span className="inline-flex items-center gap-1.5 border-2 border-ink bg-ink px-2 py-1 font-pixel text-[7px] uppercase tracking-wider text-gold">
+                    Karar {game.decisionIndex + 1} / {MINISTRY_SEATS.length}
+                  </span>
+                  {activeDecision.card.id === 'treasury_asgari_ucret' && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenAi?.('wage')}
+                      className="inline-flex items-center gap-1.5 border-2 border-teal bg-teal/10 px-2 py-1 text-xs font-semibold text-teal transition-colors hover:bg-teal hover:text-paper"
+                    >
+                      <Sparkles size={12} aria-hidden="true" /> Asgari ücret komisyonu yorumu al
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div className="mt-3 grid gap-2.5 md:grid-cols-3">
+                {activeDecision.card.options.map((option, index) => {
+                  const aligned = isAligned(option, game.directive);
+                  const totalBaraj = (option.baraj ?? 0) + (aligned ? ALIGN_BONUS.baraj : 0);
+                  const totalCapital = (option.capital ?? 0) + (aligned ? ALIGN_BONUS.capital : 0);
+                  return (
+                    <OptionCard
+                      key={option.id}
+                      letter={LETTERS[index]}
+                      title={option.label}
+                      description={<TipText text={option.text} />}
+                      effects={option.effects}
+                      baraj={totalBaraj}
+                      capital={totalCapital}
+                      aligned={aligned}
+                      badge={game.directive ? `Etiket: ${option.tags.map((tag) => TAG_LABELS[tag] ?? tag).join(' / ')}` : null}
+                      actionLabel="Bu Kararı Uygula"
+                      hotkey={LETTERS[index]}
+                      onSelect={() => onDecision(option.id)}
+                    />
+                  );
+                })}
+              </div>
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-ink/60">
+                <span>
+                  Karar <strong>{activeDecision.player.name}</strong> adına uygulanır; etkiler anında 8 göstergeye ve İktidar Barajı’na işlenir.
+                </span>
+                <span className="font-crt text-base leading-none">Klavye: A / B / C</span>
+              </div>
+            </section>
+          )}
+
+          {game.phase === 'parliament_vote' && activeVoter && (
+            <section className="paper-panel p-3 sm:p-4" aria-label="Meclis güven oylaması">
+              <div className="border-b-[3px] border-ink pb-3">
+                <div className="kicker">
+                  Meclis Güven Oylaması • Sıra: {activeVoter.player.name} ({activeVoter.seat.title})
+                </div>
+                <h2 className="mt-1 font-serif text-[28px] font-black leading-none sm:text-4xl">
+                  <TipText text="Güven mi, gensoru mu?" />
+                </h2>
+                <p className="mt-2 max-w-3xl text-sm leading-snug text-ink/70">
+                  Bakanlar kararlarını imzaladı; şimdi Meclis hükümete güvenoyu veriyor. Her koltuk bir oy,{' '}
+                  <strong>Cumhurbaşkanı iki oy</strong> kullanır. Gensoru çoğunluğu sağlarsa baraj sarsılır; Cumhurbaşkanı yıllık veto hakkıyla bunu
+                  durdurabilir.
+                </p>
+              </div>
+              <div className="mt-3 grid gap-3 lg:grid-cols-[minmax(0,1fr)_260px]">
+                <div className="grid content-start gap-3 sm:grid-cols-2">
+                  <article className="flex h-full flex-col border-[3px] border-ink bg-[#f1f6e8] p-3.5 shadow-pixelSm">
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="flex h-8 w-8 items-center justify-center border-[3px] border-ink bg-[#2f5b2b] font-pixel text-[11px] text-paper">A</span>
+                      <ShieldCheck size={24} className="text-[#2f5b2b]" aria-hidden="true" />
+                    </div>
+                    <h3 className="mt-2 font-news text-2xl font-bold uppercase leading-none text-ink">Güven Oyu</h3>
+                    <p className="mt-1.5 text-[13px] leading-snug text-ink/75">
+                      Hükümetin arkasında dur. Bakanların kararları siyasi himaye kazanır; piyasa ve sokak “istikrar sürüyor” mesajı alır.
+                    </p>
+                    <div className="mt-2.5 border-t-2 border-dashed border-ink/20 pt-2">
+                      <EffectChips effects={CONFIDENCE_BONUS.effects} baraj={CONFIDENCE_BONUS.baraj} compact />
+                    </div>
+                    <button type="button" onClick={() => onVote('confidence')} className="btn-pixel mt-auto w-full !border-[#173a17] !bg-[#3e6b3a] !py-2.5 !text-paper !shadow-[4px_4px_0_#173a17] hover:!bg-[#4a7d45]">
+                      Güven Oyu Ver <span className="ml-0.5 inline-flex h-4 min-w-4 items-center justify-center border border-paper/50 px-1 font-pixel text-[7px]">A</span>
+                    </button>
+                    <div className="mt-2 text-center font-crt text-sm leading-none text-ink/50">{activeVoter.player.name} • {activeVoter.weight} oy ağırlığı</div>
+                  </article>
+
+                  <article className="flex h-full flex-col border-[3px] border-ink bg-[#fbede7] p-3.5 shadow-pixelSm">
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="flex h-8 w-8 items-center justify-center border-[3px] border-ink bg-brick font-pixel text-[11px] text-paper">B</span>
+                      <Gavel size={24} className="text-brick" aria-hidden="true" />
+                    </div>
+                    <h3 className="mt-2 font-news text-2xl font-bold uppercase leading-none text-ink">Gensoru</h3>
+                    <p className="mt-1.5 text-[13px] leading-snug text-ink/75">
+                      Hükümeti Meclis önünde hesaba çek. Gensoru çoğunluk kazanırsa ağır yara açar; Cumhurbaşkanı’nın vetosu varsa top onun ayağına düşer.
+                    </p>
+                    <div className="mt-2.5 border-t-2 border-dashed border-ink/20 pt-2">
+                      <EffectChips effects={CENSURE_PENALTY.effects} baraj={CENSURE_PENALTY.baraj} compact />
+                    </div>
+                    <button type="button" onClick={() => onVote('censure')} className="btn-pixel mt-auto w-full !border-[#4a0f0b] !bg-brick !py-2.5 !text-paper !shadow-[4px_4px_0_#4a0f0b] hover:!bg-[#d13a2b]">
+                      Gensoruya Oy Ver <span className="ml-0.5 inline-flex h-4 min-w-4 items-center justify-center border border-paper/50 px-1 font-pixel text-[7px]">B</span>
+                    </button>
+                    <div className="mt-2 text-center font-crt text-sm leading-none text-ink/50">{activeVoter.player.name} • {activeVoter.weight} oy ağırlığı</div>
+                  </article>
+                </div>
+                <VoteTally game={game} />
+              </div>
+            </section>
+          )}
+
+          {game.phase === 'parliament_veto' && (
+            <section className="paper-panel p-3 sm:p-4" aria-label="Cumhurbaşkanı veto kararı">
+              <div className="flex flex-wrap items-start justify-between gap-3 border-b-[3px] border-ink pb-3">
+                <div>
+                  <div className="kicker">Cumhurbaşkanı Veto Kararı • {speaker.player?.name}</div>
+                  <h2 className="mt-1 font-serif text-[28px] font-black leading-none sm:text-4xl">Gensoru kabul edildi. Veto edilecek mi?</h2>
+                  <p className="mt-2 max-w-2xl text-sm leading-snug text-ink/70">
+                    Meclis çoğunluğu hükümete güvenoyu vermedi. Cumhurbaşkanı’nın <strong>yılda bir kez</strong> kullanabildiği veto hakkı, gensoruyu
+                    düşürebilir; ancak siyasi gerginliğin bedeli barajdan düşer.
+                  </p>
+                </div>
+                <span className="border-2 border-ink bg-ink px-2.5 py-1.5 font-pixel text-[8px] uppercase tracking-wider text-gold">Veto hakkı: 1 / 1</span>
+              </div>
+              <div className="mt-3 grid gap-3 lg:grid-cols-[minmax(0,1fr)_260px]">
+                <div className="grid content-start gap-3 sm:grid-cols-2">
+                  <article className="flex h-full flex-col border-[3px] border-ink bg-[#fbf2d8] p-3.5 shadow-pixelSm ring-[3px] ring-[#c28a22] ring-offset-2 ring-offset-paper">
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="flex h-8 w-8 items-center justify-center border-[3px] border-ink bg-gold font-pixel text-[11px] text-ink">A</span>
+                      <Gavel size={24} className="text-[#8a5a12]" aria-hidden="true" />
+                    </div>
+                    <h3 className="mt-2 font-news text-2xl font-bold uppercase leading-none text-ink">Vetoyu Kullan</h3>
+                    <p className="mt-1.5 text-[13px] leading-snug text-ink/75">
+                      Gensoruyu geçersiz kıl. Hükümet ayakta kalır, yıllık veto hakkı yanar; muhalefet “Meclis’in iradesi ezildi” diyecek.
+                    </p>
+                    <div className="mt-2.5 border-t-2 border-dashed border-ink/20 pt-2">
+                      <EffectChips effects={VETO_COST.effects} baraj={VETO_COST.baraj} compact />
+                    </div>
+                    <button type="button" onClick={() => onVeto(true)} className="btn-pixel btn-gold mt-auto w-full !py-2.5">
+                      Vetoyu Kullan <span className="ml-0.5 inline-flex h-4 min-w-4 items-center justify-center border border-ink/50 px-1 font-pixel text-[7px]">A</span>
+                    </button>
+                    <div className="mt-2 text-center font-crt text-sm leading-none text-ink/50">Veto hakkı bu yıl için tükenir.</div>
+                  </article>
+
+                  <article className="flex h-full flex-col border-[3px] border-ink bg-[#fbede7] p-3.5 shadow-pixelSm">
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="flex h-8 w-8 items-center justify-center border-[3px] border-ink bg-brick font-pixel text-[11px] text-paper">B</span>
+                      <Vote size={24} className="text-brick" aria-hidden="true" />
+                    </div>
+                    <h3 className="mt-2 font-news text-2xl font-bold uppercase leading-none text-ink">Vetoyu Kullanma</h3>
+                    <p className="mt-1.5 text-[13px] leading-snug text-ink/75">
+                      Meclis’in kararına saygı göster. Gensoru yürürlüğe girer, hükümet ağır yara alır; veto hakkı bir sonraki yıl için saklanır.
+                    </p>
+                    <div className="mt-2.5 border-t-2 border-dashed border-ink/20 pt-2">
+                      <EffectChips effects={CENSURE_PENALTY.effects} baraj={CENSURE_PENALTY.baraj} compact />
+                    </div>
+                    <button type="button" onClick={() => onVeto(false)} className="btn-pixel btn-primary mt-auto w-full !py-2.5">
+                      Vetoyu Kullanma <span className="ml-0.5 inline-flex h-4 min-w-4 items-center justify-center border border-paper/50 px-1 font-pixel text-[7px]">B</span>
+                    </button>
+                    <div className="mt-2 text-center font-crt text-sm leading-none text-ink/50">Gensoru sonucu doğrudan uygulanır.</div>
+                  </article>
+                </div>
+                <VoteTally game={game} showRemaining={false} />
+              </div>
+            </section>
+          )}
+
+          {game.phase === 'parliament_result' && (
+            <section className="paper-panel p-3 sm:p-5" aria-label="Oylama sonucu">
+              {(() => {
+                const result = game.parliamentResult;
+                const outcome = result?.outcome;
+                const tone =
+                  outcome === 'confidence'
+                    ? { bg: 'bg-[#e8f0dd]', border: 'border-[#3e6b3a]', text: 'text-[#2f5b2b]', kicker: 'GÜVEN OYU KABUL EDİLDİ', title: 'Hükümet Güven Aldı', desc: 'Meclis çoğunluğu hükümetin arkasında durdu. Bakanların kararları siyasi himaye kazanırken sokakta ve piyasada “istikrar sürüyor” havası esti.' }
+                    : outcome === 'veto'
+                      ? { bg: 'bg-[#fbf2d8]', border: 'border-[#9a6b16]', text: 'text-[#6b470c]', kicker: 'CUMHURBAŞKANI VETOSU', title: 'Gensoru Düştü', desc: 'Cumhurbaşkanı yıllık veto hakkını kullanarak gensoruyu geçersiz kıldı. Hükümet ayakta; ancak Meclis kulislerinde gerginlik ve barajda 2 puanlık yıpranma var.' }
+                      : { bg: 'bg-[#fbede7]', border: 'border-brick', text: 'text-brick', kicker: 'GENSORU KABUL EDİLDİ', title: 'Hükümet Ağır Yara Aldı', desc: 'Meclis çoğunluğu hükümete güvenoyu vermedi. Bakanların yıllık kararları siyasi olarak sarsıldı; baraj sert biçimde düştü, sokak ve kamuoyu tedirgin.' };
+                return (
+                  <>
+                    <div className={`border-[3px] ${tone.border} ${tone.bg} p-4 sm:p-5`}>
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div>
+                          <div className={`font-pixel text-[8px] uppercase tracking-[0.14em] ${tone.text}`}>{tone.kicker}</div>
+                          <h2 className="mt-2 font-serif text-4xl font-black leading-none text-ink sm:text-5xl">{tone.title}</h2>
+                          <p className="mt-3 max-w-2xl text-sm leading-relaxed text-ink/75">{tone.desc}</p>
+                          <div className="mt-3">
+                            <EffectChips effects={result?.finalEffects} baraj={result?.finalBarajDelta ?? 0} />
+                          </div>
+                        </div>
+                        <div className="rotate-[-3deg] border-[4px] border-double border-current px-3 py-2 text-center" style={{ color: outcome === 'confidence' ? '#2f5b2b' : outcome === 'veto' ? '#8a5a12' : '#7f1d17' }}>
+                          <div className="font-pixel text-[10px] uppercase tracking-wider">{game.parliamentResult?.confidenceWeight} – {game.parliamentResult?.censureWeight}</div>
+                          <div className="mt-1 font-news text-sm font-bold uppercase leading-none">Güven – Gensoru</div>
+                        </div>
+                      </div>
+                      <div className="mt-4 grid gap-2 border-t-2 border-dashed border-ink/20 pt-3 sm:grid-cols-2">
+                        {game.decisions.slice(-2).map((decision) => (
+                          <div key={`${decision.cardId}-${decision.optionId}`} className="flex items-start gap-2 border-2 border-ink/15 bg-white/40 px-2.5 py-2 text-xs leading-snug">
+                            <span className="flex h-6 w-6 shrink-0 items-center justify-center border-2 border-ink bg-ink font-pixel text-[8px] text-gold">{decision.optionId}</span>
+                            <span>
+                              <strong className="font-semibold">{decision.cardTitle}:</strong> {decision.optionLabel}
+                              <span className="block font-crt text-sm leading-none text-ink/55">{SEAT_MAP[decision.seatId].short} • {decision.playerId.replace('p', 'Oyuncu ')}</span>
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="mt-4 flex flex-col-reverse items-stretch justify-between gap-3 sm:flex-row sm:items-center">
+                      <p className="text-xs leading-snug text-ink/60">
+                        Sırada <strong>Röportaj Stüdyosu</strong> var: canlı yayında üç zor soru ve üç balon tipi. Kameralar açılmadan önce kararınızı gözden geçirin.
+                      </p>
+                      <button type="button" onClick={onProceedInterview} className="btn-pixel btn-primary shrink-0 !py-3">
+                        <Tv size={16} aria-hidden="true" /> Röportaj Stüdyosu’na Geç <ArrowRight size={15} aria-hidden="true" />
+                      </button>
+                    </div>
+                  </>
+                );
+              })()}
+            </section>
+          )}
+        </div>
+
+        <div className="-mx-2.5 mt-3 sm:-mx-4 lg:-mx-5">
+          <Ticker items={tickerItems} label="MECLİS KÜRSÜSÜ" tone="ink" />
+        </div>
+      </div>
+    </div>
+  );
+}

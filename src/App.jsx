@@ -1,0 +1,274 @@
+import { useCallback, useEffect, useState } from 'react';
+import { AlertTriangle, Home, X } from 'lucide-react';
+import {
+  advanceFromCapital,
+  advanceFromNewspaper,
+  answerInterview,
+  castKingmakerVote,
+  castVote,
+  chooseDecision,
+  chooseDirective,
+  choosePresidentDecision,
+  getScene,
+  openBallot,
+  proceedToInterview,
+  publishNewspaper,
+  resolveBudget,
+  resolveVeto,
+  setPolicySetting,
+} from './game/engine';
+import useGameSession from './hooks/useGameSession';
+import SetupScreen from './components/setup/SetupScreen';
+import ParliamentScene from './components/parliament/ParliamentScene';
+import InterviewScene from './components/interview/InterviewScene';
+import NewspaperScene from './components/newspaper/NewspaperScene';
+import ElectionNight from './components/election/ElectionNight';
+import CollapseScene from './components/collapse/CollapseScene';
+import AiAdvisorModal from './components/ui/AiAdvisorModal';
+import GameHud from './components/ui/GameHud';
+import HelpModal from './components/ui/HelpModal';
+import MenuModal from './components/ui/MenuModal';
+
+const CRT_KEY = 'kursu96:crt:v1';
+
+function readCrtPreference() {
+  try {
+    return window.localStorage.getItem(CRT_KEY) !== 'off';
+  } catch {
+    return true;
+  }
+}
+
+function FallbackScene({ onQuit }) {
+  return (
+    <div className="flex min-h-[100svh] items-center justify-center bg-coal px-4 text-paper">
+      <div className="paper-panel w-full max-w-lg p-6 text-center">
+        <div className="kicker">Kayıp Kayıt</div>
+        <h1 className="mt-2 font-serif text-3xl font-black leading-tight">Bu sahne açılamadı</h1>
+        <p className="mt-2 text-sm leading-relaxed text-ink/70">
+          Kayıtlı oyunun bir bölümü eksik veya bozuk görünüyor. Ana menüye dönüp yeni bir kabine kurabilir veya kayıtlı kurulumla yeniden
+          başlayabilirsiniz.
+        </p>
+        <button type="button" onClick={onQuit} className="btn-pixel btn-primary mx-auto mt-5 !py-3">
+          <Home size={15} aria-hidden="true" /> Ana Menüye Dön
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function ErrorToast({ message, onClose }) {
+  if (!message) return null;
+  return (
+    <div
+      role="alert"
+      className="fixed bottom-4 left-1/2 z-[140] w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 animate-cardIn border-[3px] border-ink bg-[#f6ddd6] px-3.5 py-3 text-ink shadow-pixel"
+    >
+      <div className="flex items-start gap-3">
+        <AlertTriangle size={20} className="mt-0.5 shrink-0 text-brick" aria-hidden="true" />
+        <div className="min-w-0 flex-1">
+          <div className="font-pixel text-[8px] uppercase tracking-wider text-brick">İşlem Uygulanamadı</div>
+          <p className="mt-1 text-sm font-medium leading-snug text-ink/85">{message}</p>
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          className="flex h-7 w-7 shrink-0 items-center justify-center border-2 border-ink bg-paper transition-colors hover:bg-white"
+          aria-label="Uyarıyı kapat"
+        >
+          <X size={14} aria-hidden="true" />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export default function App() {
+  const { game, apply, startGame, quitToSetup, restartSameSetup, savedSetup, error, clearError, room, hostRoom, joinRoom, leaveRoom } = useGameSession();
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [aiOpen, setAiOpen] = useState(false);
+  const [aiTab, setAiTab] = useState('policy');
+  const [crtOn, setCrtOn] = useState(readCrtPreference);
+
+  const anyModalOpen = helpOpen || menuOpen || aiOpen;
+  const keyboardEnabled = !anyModalOpen;
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(CRT_KEY, crtOn ? 'on' : 'off');
+    } catch {
+      // yoksay
+    }
+  }, [crtOn]);
+
+  useEffect(() => {
+    if (!error) return undefined;
+    const timer = window.setTimeout(() => clearError(), 6000);
+    return () => window.clearTimeout(timer);
+  }, [error, clearError]);
+
+  // Yeni sahne, yıl veya adım açıldığında sayfayı yukarı al.
+  const scrollKey = game
+    ? [
+        game.phase,
+        game.year,
+        game.decisionIndex,
+        game.vote?.index,
+        game.vote?.ballots?.length,
+        game.interview?.step,
+        game.interview?.answers?.length,
+        game.election?.kingmakerIndex,
+        game.election?.kingmakerVotes?.length,
+      ].join('|')
+    : 'setup';
+  useEffect(() => {
+    // CSS'teki smooth kaydırma sahne geçişlerini geciktirmesin: anında başa dön.
+    window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
+  }, [scrollKey]);
+
+  const closeAllModals = useCallback(() => {
+    setHelpOpen(false);
+    setMenuOpen(false);
+    setAiOpen(false);
+  }, []);
+
+  const handleStart = useCallback(
+    (setup) => {
+      closeAllModals();
+      startGame(setup);
+    },
+    [closeAllModals, startGame],
+  );
+
+  const handleRestartSameSetup = useCallback(() => {
+    closeAllModals();
+    if (savedSetup) {
+      restartSameSetup();
+      return;
+    }
+    if (game) {
+      startGame({
+        countryId: game.countryId,
+        playerCount: game.players.length,
+        playerNames: game.players.map((player) => player.name),
+      });
+    }
+  }, [closeAllModals, game, restartSameSetup, savedSetup, startGame]);
+
+  const handleQuitToSetup = useCallback(() => {
+    closeAllModals();
+    quitToSetup();
+  }, [closeAllModals, quitToSetup]);
+
+  const openAi = useCallback((tab = 'policy') => {
+    setAiTab(tab === 'wage' ? 'wage' : 'policy');
+    setAiOpen(true);
+  }, []);
+
+  const handleBudget = useCallback((payload) => apply((state) => resolveBudget(state, payload)), [apply]);
+  const handlePolicy = useCallback((seatId, optionId) => apply((state) => setPolicySetting(state, seatId, optionId)), [apply]);
+  const handleDirective = useCallback((directiveId) => apply((state) => chooseDirective(state, directiveId)), [apply]);
+  const handlePresidentDecision = useCallback((optionId) => apply((state) => choosePresidentDecision(state, optionId)), [apply]);
+  const handleDecision = useCallback((optionId) => apply((state) => chooseDecision(state, optionId)), [apply]);
+  const handleVote = useCallback((ballot) => apply((state) => castVote(state, ballot)), [apply]);
+  const handleVeto = useCallback((useVeto) => apply((state) => resolveVeto(state, useVeto)), [apply]);
+  const handleProceedToInterview = useCallback(() => apply((state) => proceedToInterview(state)), [apply]);
+  const handleAnswer = useCallback((type) => apply((state) => answerInterview(state, type)), [apply]);
+  const handlePublish = useCallback(() => apply((state) => publishNewspaper(state)), [apply]);
+  const handleNewspaperAdvance = useCallback(() => apply((state) => advanceFromNewspaper(state)), [apply]);
+  const handleOpenBallot = useCallback(() => apply((state) => openBallot(state)), [apply]);
+  const handleCapitalContinue = useCallback(() => apply((state) => advanceFromCapital(state)), [apply]);
+  const handleKingmakerVote = useCallback((finalistId) => apply((state) => castKingmakerVote(state, finalistId)), [apply]);
+
+  let content;
+  let scene = 'setup';
+
+  if (!game) {
+    content = <SetupScreen onStart={handleStart} initialSetup={savedSetup} onOpenHelp={() => setHelpOpen(true)} room={room} onHostRoom={hostRoom} onJoinRoom={joinRoom} onLeaveRoom={leaveRoom} />;
+  } else {
+    scene = getScene(game.phase);
+    const missingData =
+      (scene === 'interview' && !game.interview) ||
+      (scene === 'newspaper' && !game.newspaper) ||
+      (scene === 'election' && !game.election) ||
+      (scene === 'collapse' && !game.collapse);
+
+    if (missingData) {
+      content = <FallbackScene onQuit={handleQuitToSetup} />;
+    } else if (scene === 'parliament') {
+      content = (
+        <ParliamentScene
+          game={game}
+          onBudget={handleBudget}
+          onPolicy={handlePolicy}
+          onDirective={handleDirective}
+          onPresidentDecision={handlePresidentDecision}
+          onDecision={handleDecision}
+          onVote={handleVote}
+          onVeto={handleVeto}
+          onProceedInterview={handleProceedToInterview}
+          onOpenAi={openAi}
+          keyboardEnabled={keyboardEnabled}
+        />
+      );
+    } else if (scene === 'interview') {
+      content = <InterviewScene game={game} onAnswer={handleAnswer} onPublish={handlePublish} keyboardEnabled={keyboardEnabled} />;
+    } else if (scene === 'newspaper') {
+      content = <NewspaperScene game={game} onAdvance={handleNewspaperAdvance} />;
+    } else if (scene === 'election') {
+      content = (
+        <ElectionNight
+          game={game}
+          onOpenBallot={handleOpenBallot}
+          onCapitalContinue={handleCapitalContinue}
+          onKingmakerVote={handleKingmakerVote}
+          onRestart={handleRestartSameSetup}
+          onNewGame={handleQuitToSetup}
+        />
+      );
+    } else if (scene === 'collapse') {
+      content = <CollapseScene game={game} onRestart={handleRestartSameSetup} onQuit={handleQuitToSetup} />;
+    } else {
+      content = <FallbackScene onQuit={handleQuitToSetup} />;
+    }
+  }
+
+  return (
+    <div className="relative min-h-[100svh] w-full overflow-x-hidden bg-coal text-paper">
+      {game && scene !== 'setup' && (
+        <GameHud
+          game={game}
+          room={room}
+          onHelp={() => setHelpOpen(true)}
+          onAi={() => openAi('policy')}
+          onMenu={() => setMenuOpen(true)}
+          crtOn={crtOn}
+          onToggleCrt={() => setCrtOn((value) => !value)}
+        />
+      )}
+
+      {content}
+
+      {crtOn && <div className="crt-overlay" aria-hidden="true" />}
+
+      <HelpModal open={helpOpen} onClose={() => setHelpOpen(false)} />
+
+      {game && (
+        <MenuModal
+          open={menuOpen}
+          onClose={() => setMenuOpen(false)}
+          game={game}
+          onRestart={handleRestartSameSetup}
+          onQuit={handleQuitToSetup}
+        />
+      )}
+
+      {game && (
+        <AiAdvisorModal key={game.id} open={aiOpen} onClose={() => setAiOpen(false)} game={game} initialTab={aiTab} />
+      )}
+
+      <ErrorToast message={error} onClose={clearError} />
+    </div>
+  );
+}

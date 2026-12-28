@@ -1,0 +1,1427 @@
+import { COUNTRY_MAP, COUNTRIES, TERM_YEARS, getCountryStart } from '../data/countries';
+import { INDICATORS, INDICATOR_KEYS, clampIndicator, roundIndicator } from '../data/indicators';
+import { MINISTRY_SEATS, SEATS, SEAT_MAP, PLAYER_PACKAGES, describeSeatList, seatsForPlayerCount } from '../data/seats';
+import { ALIGN_BONUS, getDirectiveChoices } from '../data/directives';
+import { getCardForSeat } from '../data/ministryCards';
+import { BUBBLE_TYPES, getInterviewForYear } from '../data/interviewCards';
+import { buildNewspaperStory } from './newspaper';
+
+export const CONFIDENCE_BONUS = { baraj: 4, effects: { support: 1 } };
+export const CENSURE_PENALTY = { baraj: -14, effects: { support: -4, social: -1 } };
+export const VETO_COST = { baraj: -2, effects: {} };
+export const STARTING_CAPITAL = 5;
+const VOTE_ORDER = SEATS.map((seat) => seat.id);
+
+export const SCENE_BY_PHASE = {
+  parliament_budget: 'parliament',
+  parliament_directive: 'parliament',
+  parliament_president: 'parliament',
+  parliament_decision: 'parliament',
+  parliament_vote: 'parliament',
+  parliament_veto: 'parliament',
+  parliament_result: 'parliament',
+  interview_dialogue: 'interview',
+  interview_done: 'interview',
+  newspaper: 'newspaper',
+  election_ballot: 'election',
+  election_capital: 'election',
+  election_kingmaker: 'election',
+  election_headline: 'election',
+  collapsed: 'collapse',
+};
+
+export const BUDGET_LEVELS = {
+  cut: { id: 'cut', label: 'Kıs', mult: 0.75, loyalty: -4, baraj: -1 },
+  normal: { id: 'normal', label: 'Normal', mult: 1, loyalty: 0, baraj: 0 },
+  boost: { id: 'boost', label: 'Yüksek', mult: 1.2, loyalty: 3, baraj: 0 },
+};
+export const BUDGET_LEVEL_IDS = ['cut', 'normal', 'boost'];
+
+export const POLICY_DEFS = {
+  treasury: { title: 'Mali Duruş', options: [{ id: 'austerity', label: 'Kemer Sıkma' }, { id: 'balanced', label: 'Dengeli' }, { id: 'expansion', label: 'Genişleme' }] },
+  trade: { title: 'Ticaret Hattı', options: [{ id: 'protection', label: 'Korumacı' }, { id: 'balanced', label: 'Dengeli' }, { id: 'open', label: 'Serbestleşme' }] },
+  interior: { title: 'İç Güvenlik', options: [{ id: 'hardline', label: 'Sert Güvenlik' }, { id: 'balanced', label: 'Dengeli' }, { id: 'liberal', label: 'Özgürlükçü' }] },
+  foreign: { title: 'Dış Politika', options: [{ id: 'inward', label: 'İçe Dönük' }, { id: 'balanced', label: 'Dengeli' }, { id: 'outward', label: 'Dışa Açık' }] },
+  education: { title: 'Sosyal Politika', options: [{ id: 'saving', label: 'Tasarruf' }, { id: 'balanced', label: 'Dengeli' }, { id: 'invest', label: 'Yatırım' }] },
+};
+
+export function defaultPolicySettings() {
+  return { treasury: 'balanced', trade: 'balanced', interior: 'balanced', foreign: 'balanced', education: 'balanced' };
+}
+
+export function ensurePolicySettings(state) {
+  const base = defaultPolicySettings();
+  const existing = state?.policySettings && typeof state.policySettings === 'object' ? state.policySettings : {};
+  state.policySettings = { ...base };
+  for (const key of Object.keys(base)) {
+    const val = existing[key];
+    const allowed = (POLICY_DEFS[key]?.options || []).map((o) => o.id);
+    state.policySettings[key] = allowed.includes(val) ? val : base[key];
+  }
+  return state.policySettings;
+}
+
+function defaultBudgetRequest(seatId, year) {
+  const map = { treasury: 'normal', trade: year % 2 === 0 ? 'boost' : 'normal', interior: year % 2 === 1 ? 'boost' : 'normal', foreign: 'normal', education: year % 2 === 0 ? 'boost' : 'normal' };
+  return map[seatId] ?? 'normal';
+}
+
+export function defaultBudgetPlan(year) {
+  const requests = {};
+  const allocations = {};
+  for (const seatId of MINISTRY_SEATS) {
+    requests[seatId] = defaultBudgetRequest(seatId, year);
+    allocations[seatId] = { level: 'normal', note: 'Başlangıç planı', condition: null };
+  }
+  return { year, requests, allocations, negotiations: [], resolved: false, treasurySeatId: 'treasury' };
+}
+
+export function ensureBudgetState(state) {
+  if (!state.budget || typeof state.budget !== 'object') state.budget = defaultBudgetPlan(state.year ?? 1);
+  const base = defaultBudgetPlan(state.year ?? 1);
+  state.budget.year = state.year ?? base.year;
+  state.budget.requests = { ...base.requests, ...(state.budget.requests || {}) };
+  state.budget.allocations = { ...(state.budget.allocations || {}) };
+  for (const seatId of MINISTRY_SEATS) {
+    const existing = state.budget.allocations?.[seatId] || {};
+    const lvl = existing.level ?? 'normal';
+    state.budget.allocations[seatId] = {
+      level: BUDGET_LEVEL_IDS.includes(lvl) ? lvl : 'normal',
+      note: typeof existing.note === 'string' ? existing.note : '',
+      condition: existing.condition ?? null,
+    };
+    if (!BUDGET_LEVEL_IDS.includes(state.budget.requests?.[seatId])) state.budget.requests[seatId] = 'normal';
+  }
+  if (!Array.isArray(state.budget.negotiations)) state.budget.negotiations = [];
+  if (typeof state.budget.resolved !== 'boolean') state.budget.resolved = false;
+  return state.budget;
+}
+
+export function ensurePromises(state) {
+  if (!Array.isArray(state.promises)) state.promises = [];
+  state.promises = state.promises.filter((p) => p && typeof p === 'object');
+  return state.promises;
+}
+
+export function getScene(phase) {
+  return SCENE_BY_PHASE[phase] ?? 'setup';
+}
+
+function clone(state) {
+  const next = structuredClone(state);
+  if (next && typeof next === 'object') {
+    if (!Array.isArray(next.pendingEffects)) next.pendingEffects = [];
+    if (next.lastEffectChain === undefined) next.lastEffectChain = null;
+    if (next.lastVoterDelta === undefined) next.lastVoterDelta = null;
+    if (next.lastPendingApplied === undefined) next.lastPendingApplied = [];
+    if (!next.seatLoyalty || typeof next.seatLoyalty !== 'object') next.seatLoyalty = defaultSeatLoyalty();
+    if (!next.voterGroups || typeof next.voterGroups !== 'object') next.voterGroups = defaultVoterGroups();
+  }
+  return next;
+}
+
+function fail(message) {
+  throw new Error(`[KÜRSÜ '96] ${message}`);
+}
+
+function pushLog(state, text, tone = 'neutral') {
+  state.log = [{ id: `${state.year}-${state.log.length + 1}-${Date.now()}`, year: state.year, text, tone }, ...(state.log ?? [])].slice(0, 60);
+}
+
+export function getPresident(state) {
+  return getPlayerBySeat(state, 'president');
+}
+
+export function getPlayerBySeat(state, seatId) {
+  const playerId = state.seats[seatId];
+  return state.players.find((player) => player.id === playerId) ?? null;
+}
+
+export function getPlayer(state, playerId) {
+  return state.players.find((player) => player.id === playerId) ?? null;
+}
+
+export function getActiveVoter(state) {
+  if (!state.vote) return null;
+  const seatId = VOTE_ORDER[state.vote.index];
+  if (!seatId) return null;
+  return { seatId, seat: SEAT_MAP[seatId], player: getPlayerBySeat(state, seatId), weight: seatId === 'president' ? 2 : 1 };
+}
+
+function emptyUsedCardIds() {
+  return { president: [], treasury: [], trade: [], interior: [], foreign: [], education: [] };
+}
+
+function ensureUsedCardIds(state) {
+  const base = emptyUsedCardIds();
+  const existing = state.usedCardIds && typeof state.usedCardIds === 'object' ? state.usedCardIds : {};
+  state.usedCardIds = { ...base, ...existing };
+  for (const key of Object.keys(base)) {
+    if (!Array.isArray(state.usedCardIds[key])) state.usedCardIds[key] = [];
+  }
+  return state.usedCardIds;
+}
+
+export function getActiveDecision(state) {
+  if (state.phase === 'parliament_president' || (state.phase === 'parliament_decision' && state.presidentDecisionPending)) {
+    return getPresidentDecision(state);
+  }
+  const seatId = MINISTRY_SEATS[state.decisionIndex];
+  if (!seatId) return null;
+  ensureUsedCardIds(state);
+  const usedCardIds = state.usedCardIds?.[seatId] ?? [];
+  return {
+    seatId,
+    seat: SEAT_MAP[seatId],
+    player: getPlayerBySeat(state, seatId),
+    card: getCardForSeat(seatId, state.year, { countryId: state.countryId, usedCardIds }),
+  };
+}
+
+export function getPresidentDecision(state) {
+  const pending = state.phase === 'parliament_president' || (state.phase === 'parliament_decision' && state.presidentDecisionPending);
+  if (!pending) return null;
+  const seatId = 'president';
+  const usedCardIds = state.usedCardIds?.[seatId] ?? [];
+  return {
+    seatId,
+    seat: SEAT_MAP[seatId],
+    player: getPlayerBySeat(state, seatId),
+    card: getCardForSeat(seatId, state.year, { countryId: state.countryId, usedCardIds }),
+  };
+}
+
+export function isAligned(option, directive) {
+  return Boolean(directive && option.tags?.includes(directive.alignTag));
+}
+
+export const VOTER_GROUPS = [
+  { key: 'workers', label: 'İşçiler' },
+  { key: 'business', label: 'İşveren' },
+  { key: 'retirees', label: 'Emekliler' },
+  { key: 'youth', label: 'Gençler' },
+  { key: 'bureaucracy', label: 'Bürokrasi' },
+];
+export const VOTER_GROUP_MAP = Object.fromEntries(VOTER_GROUPS.map((g) => [g.key, g]));
+
+function clampGroup(value) {
+  return Math.max(0, Math.min(100, Math.round(value * 10) / 10));
+}
+
+function defaultVoterGroups() {
+  return { workers: 50, business: 50, retirees: 50, youth: 50, bureaucracy: 50 };
+}
+
+export function ensureVoterGroups(state) {
+  const base = defaultVoterGroups();
+  const existing = state?.voterGroups && typeof state.voterGroups === 'object' ? state.voterGroups : {};
+  state.voterGroups = { ...base };
+  for (const key of Object.keys(base)) {
+    const value = Number(existing[key]);
+    state.voterGroups[key] = Number.isFinite(value) ? clampGroup(value) : base[key];
+  }
+  return state.voterGroups;
+}
+
+function defaultSeatLoyalty() {
+  return { president: 70, treasury: 65, trade: 65, interior: 65, foreign: 65, education: 65 };
+}
+
+export function ensureSeatLoyalty(state) {
+  const base = defaultSeatLoyalty();
+  const existing = state?.seatLoyalty && typeof state.seatLoyalty === 'object' ? state.seatLoyalty : {};
+  state.seatLoyalty = { ...base };
+  for (const key of Object.keys(base)) {
+    const value = Number(existing[key]);
+    state.seatLoyalty[key] = Number.isFinite(value) ? Math.max(0, Math.min(100, Math.round(value))) : base[key];
+  }
+  return state.seatLoyalty;
+}
+
+function adjustLoyalty(state, seatId, delta, reason) {
+  ensureSeatLoyalty(state);
+  if (!seatId || !state.seatLoyalty || !(seatId in state.seatLoyalty) || !delta) return null;
+  const before = state.seatLoyalty[seatId];
+  const after = Math.max(0, Math.min(100, Math.round(before + delta)));
+  state.seatLoyalty[seatId] = after;
+  return { seatId, before, after, delta: after - before, reason };
+}
+
+function ensurePendingEffects(state) {
+  if (!Array.isArray(state.pendingEffects)) state.pendingEffects = [];
+  state.pendingEffects = state.pendingEffects.filter((item) => item && typeof item === 'object');
+  return state.pendingEffects;
+}
+
+function ensureLastEffectChain(state) {
+  if (state.lastEffectChain === undefined) state.lastEffectChain = null;
+  return state.lastEffectChain;
+}
+
+export function normalizeGameState(state) {
+  if (!state || typeof state !== 'object') return state;
+  ensureUsedCardIds(state);
+  ensurePendingEffects(state);
+  ensureLastEffectChain(state);
+  ensureSeatLoyalty(state);
+  ensureVoterGroups(state);
+  ensureBudgetState(state);
+  ensurePolicySettings(state);
+  ensurePromises(state);
+  if (!Array.isArray(state.history)) state.history = [];
+  if (!Array.isArray(state.log)) state.log = [];
+  if (!Array.isArray(state.decisions)) state.decisions = [];
+  if (typeof state.vetoAvailable !== 'boolean') state.vetoAvailable = true;
+  if (typeof state.vetoUsedThisYear !== 'boolean') state.vetoUsedThisYear = false;
+  if (state.lastVoterDelta === undefined) state.lastVoterDelta = null;
+  if (state.lastPendingApplied === undefined) state.lastPendingApplied = [];
+  if (state.presidentDecisionPending === undefined) state.presidentDecisionPending = false;
+  // Backward compat: old saves may start at directive without budget
+  if (state.phase === 'parliament_directive' && state.budget && state.budget.resolved === false && (!state.budget.negotiations || state.budget.negotiations.length === 0)) {
+    // leave as-is; can be resolved by flow
+  }
+  return state;
+}
+
+function computeVoterGroupDelta({ effects = {}, baraj = 0, aligned = false, tags = [], capital = 0 }) {
+  const d = { workers: 0, business: 0, retirees: 0, youth: 0, bureaucracy: 0 };
+  const inf = effects.inflation ?? 0;
+  const gdp = effects.gdp ?? 0;
+  const social = effects.social ?? 0;
+  const support = effects.support ?? 0;
+  const education = effects.education ?? 0;
+  const domesticDebt = effects.domesticDebt ?? 0;
+  const externalDebt = effects.externalDebt ?? 0;
+  const trade = effects.trade ?? 0;
+
+  d.workers += -inf * 0.7 + gdp * 0.6 + social * 0.5 + support * 0.2 - domesticDebt * 0.15;
+  d.business += -inf * 0.4 + gdp * 1.0 + trade * 0.15 - domesticDebt * 0.25 - externalDebt * 0.2 + support * 0.1;
+  d.retirees += -inf * 0.9 + social * 0.4 + support * 0.2 - domesticDebt * 0.1;
+  d.youth += -inf * 0.3 + gdp * 0.5 + education * 0.7 + social * 0.3 + support * 0.2;
+  d.bureaucracy += -inf * 0.2 + social * 0.2 + support * 0.15 - domesticDebt * 0.3 - externalDebt * 0.25 + baraj * 0.05;
+
+  if (tags.includes('populist') || tags.includes('welfare')) { d.workers += 1.2; d.retirees += 1.0; d.business -= 0.8; d.bureaucracy -= 0.4; }
+  if (tags.includes('discipline')) { d.business += 1.0; d.bureaucracy += 0.8; d.workers -= 0.7; d.retirees -= 0.3; }
+  if (tags.includes('reform')) { d.youth += 0.8; d.business += 0.4; d.bureaucracy -= 0.2; }
+  if (tags.includes('security') || tags.includes('order')) { d.bureaucracy += 0.8; d.retirees += 0.4; d.youth -= 0.4; }
+  if (tags.includes('sovereignty')) { d.retirees += 0.3; d.business -= 0.2; }
+  if (aligned) { d.bureaucracy += 0.4; d.business += 0.2; }
+  if (capital < 0) { d.bureaucracy -= 0.2; }
+
+  const out = {};
+  for (const key of Object.keys(d)) {
+    const v = Math.max(-6, Math.min(6, Math.round(d[key] * 2) / 2));
+    if (Math.abs(v) >= 0.5) out[key] = v;
+  }
+  return out;
+}
+
+export function computeVoterMandate(indicators, voterGroups) {
+  const g = voterGroups ?? defaultVoterGroups();
+  const avg = (g.workers + g.business + g.retirees + g.youth + g.bureaucracy) / 5;
+  const support = indicators?.support ?? 50;
+  const value = Math.round((support * 0.45 + avg * 0.55) * 10) / 10;
+  return Math.max(0, Math.min(100, value));
+}
+
+export function computePolicyYearEffects(policySettings = {}) {
+  const p = { ...defaultPolicySettings(), ...(policySettings || {}) };
+  const effects = {};
+  const notes = [];
+  const add = (k,v)=>{ effects[k] = Math.round(((effects[k]||0)+v)*10)/10; };
+
+  if (p.treasury === 'austerity') { add('inflation', -0.4); add('domesticDebt', -0.8); add('gdp', -0.2); add('support', -0.5); notes.push('Kemer sıkma bütçe disiplini getirdi.'); }
+  if (p.treasury === 'expansion') { add('inflation', 0.4); add('domesticDebt', 1.0); add('gdp', 0.3); add('support', 0.6); notes.push('Genişleme politikası talebi artırdı.'); }
+  if (p.trade === 'protection') { add('trade', 0.4); add('inflation', 0.2); add('gdp', -0.1); notes.push('Korumacı ticaret iç piyasayı korudu.'); }
+  if (p.trade === 'open') { add('trade', -0.2); add('gdp', 0.3); add('inflation', -0.1); notes.push('Serbestleşme büyümeyi destekledi.'); }
+  if (p.interior === 'hardline') { add('social', -0.3); add('support', 0.2); notes.push('Sert güvenlik düzen mesajı verdi.'); }
+  if (p.interior === 'liberal') { add('social', 0.4); add('support', 0.1); notes.push('Özgürlükçü iç politika sosyal havayı yumuşattı.'); }
+  if (p.foreign === 'inward') { add('externalDebt', -0.2); add('trade', -0.2); notes.push('İçe dönük dış politika riski azalttı.'); }
+  if (p.foreign === 'outward') { add('trade', 0.3); add('externalDebt', 0.2); notes.push('Dışa açık politika ticareti hareketlendirdi.'); }
+  if (p.education === 'saving') { add('domesticDebt', -0.3); add('education', -0.2); add('support', -0.2); notes.push('Eğitimde tasarruf bütçeyi rahatlattı.'); }
+  if (p.education === 'invest') { add('education', 0.5); add('domesticDebt', 0.4); add('support', 0.3); notes.push('Eğitim yatırımı uzun vadeli beklentiyi artırdı.'); }
+
+  return { effects, notes };
+}
+
+export function computeVoterMandateDrift(voterGroups) {
+  const g = voterGroups ?? defaultVoterGroups();
+  const avg = (g.workers + g.business + g.retirees + g.youth + g.bureaucracy) / 5;
+  let baraj = 0;
+  const notes = [];
+  if (avg >= 62) { baraj += 2; notes.push('Seçmen blokları genel olarak memnun: +2 Baraj'); }
+  else if (avg >= 55) { baraj += 1; notes.push('Seçmen dengesi iktidarı taşıyor: +1 Baraj'); }
+  else if (avg <= 38) { baraj -= 2; notes.push('Seçmen blokları kopuşta: -2 Baraj'); }
+  else if (avg <= 45) { baraj -= 1; notes.push('Seçmen desteği zayıflıyor: -1 Baraj'); }
+
+  const angry = VOTER_GROUPS.filter(({ key }) => (g[key] ?? 50) < 35).map(({ label }) => label);
+  if (angry.length >= 2) {
+    baraj -= 1;
+    notes.push(`Birden fazla blok tepkili (${angry.join(', ')}): -1 Baraj`);
+  }
+  return { baraj: Math.max(-3, Math.min(2, baraj)), avg: Math.round(avg * 10) / 10, notes, angry };
+}
+
+function applyVoterGroupDelta(state, deltaMap, reason) {
+  ensureVoterGroups(state);
+  const applied = {};
+  for (const [key, delta] of Object.entries(deltaMap || {})) {
+    if (!(key in state.voterGroups) || !delta) continue;
+    const before = state.voterGroups[key];
+    const after = clampGroup(before + delta);
+    state.voterGroups[key] = after;
+    if (after !== before) applied[key] = Math.round((after - before) * 10) / 10;
+  }
+  if (Object.keys(applied).length > 0) {
+    state.lastVoterDelta = { reason, groups: applied, year: state.year };
+  }
+  return applied;
+}
+
+function formatEffectsInline(effects = {}) {
+  return Object.entries(effects)
+    .filter(([, v]) => Math.abs(v) > 0.0001)
+    .map(([key, v]) => {
+      const meta = INDICATORS.find((m) => m.key === key);
+      const label = meta ? meta.short : key;
+      const sign = v > 0 ? '+' : '';
+      return `${label} ${sign}${v}`;
+    })
+    .join(', ');
+}
+
+function describePendingEffect(item) {
+  const parts = [];
+  const eff = formatEffectsInline(item.effects || {});
+  if (eff) parts.push(eff);
+  if (item.baraj) parts.push(`Baraj ${item.baraj > 0 ? '+' : ''}${item.baraj}`);
+  return parts.join(', ') || 'etki';
+}
+
+function applyDuePendingEffects(state) {
+  ensurePendingEffects(state);
+  ensureVoterGroups(state);
+  ensureSeatLoyalty(state);
+  const due = state.pendingEffects.filter((item) => Number(item.triggerYear) === state.year);
+  if (due.length === 0) return [];
+  state.pendingEffects = state.pendingEffects.filter((item) => Number(item.triggerYear) !== state.year);
+  const applied = [];
+  for (const item of due) {
+    applyOutcome(state, { effects: item.effects || {}, baraj: item.baraj ?? 0 });
+    const vDelta = computeVoterGroupDelta({ effects: item.effects || {}, baraj: item.baraj ?? 0, aligned: false, tags: item.tags || [] });
+    applyVoterGroupDelta(state, vDelta, `Gecikmeli etki: ${item.label}`);
+    pushLog(
+      state,
+      `Gecikmeli etki geldi (${item.sourceCardTitle}): ${item.label}. ${describePendingEffect(item)}.`,
+      (item.baraj ?? 0) < 0 || Object.values(item.effects || {}).some((v) => v < 0) ? 'warn' : 'info',
+    );
+    applied.push(item);
+  }
+  state.lastPendingApplied = applied.map((item) => ({ label: item.label, sourceCardTitle: item.sourceCardTitle, year: state.year, baraj: item.baraj ?? 0, effects: item.effects || {} }));
+  return applied;
+}
+
+/** Yumuşak bir sonuç uygular: göstergeler + baraj + opsiyonel sermaye. */
+function applyOutcome(state, { effects = {}, baraj = 0, capitalTo = null, capital = 0 }) {
+  for (const meta of INDICATORS) {
+    const delta = effects[meta.key];
+    if (delta) {
+      state.indicators[meta.key] = clampIndicator(meta.key, roundIndicator(meta.key, state.indicators[meta.key] + delta));
+    }
+  }
+  state.powerThreshold = Math.min(100, Math.round((state.powerThreshold + baraj) * 10) / 10);
+  if (capitalTo && capital) {
+    const player = getPlayer(state, capitalTo);
+    if (player) player.politicalCapital = Math.max(0, player.politicalCapital + capital);
+  }
+}
+
+function checkCollapse(state, reason) {
+  if (state.powerThreshold > 0) return false;
+  state.powerThreshold = 0;
+  state.phase = 'collapsed';
+  state.collapse = {
+    year: state.year,
+    reason,
+    title: 'HÜKÜMET DÜŞTÜ',
+    subtitle: 'Ortak İktidar Barajı sıfırlandı. Koalisyon çöktü; bu masada herkes kaybetti.',
+  };
+  pushLog(state, `İktidar Barajı çöktü: ${reason}`, 'danger');
+  return true;
+}
+
+function startYear(next, year) {
+  next.year = year;
+  next.phase = 'parliament_budget';
+  next.directive = null;
+  next.decisions = [];
+  next.decisionIndex = 0;
+  next.vote = null;
+  next.parliamentResult = null;
+  next.interview = null;
+  next.newspaper = null;
+  next.yearStart = { ...next.indicators };
+  next.powerYearStart = next.powerThreshold;
+  next.vetoAvailable = true;
+  next.vetoUsedThisYear = false;
+  next.yearDrift = null;
+  next.presidentDecisionPending = false;
+  next.lastEffectChain = null;
+  next.lastVoterDelta = null;
+  next.lastPendingApplied = [];
+  ensureUsedCardIds(next);
+  ensurePendingEffects(next);
+  ensureSeatLoyalty(next);
+  ensureVoterGroups(next);
+  ensurePolicySettings(next);
+  ensurePromises(next);
+  next.budget = defaultBudgetPlan(year);
+  applyDuePendingEffects(next);
+}
+
+export function createGame({ countryId = 'tr', playerNames = [], playerCount = 6, termYears } = {}) {
+  const country = COUNTRY_MAP[countryId] ?? COUNTRIES[0];
+  const count = PLAYER_PACKAGES[playerCount] ? playerCount : 6;
+  const seatPackage = seatsForPlayerCount(count);
+  const names = Array.from({ length: count }, (_, index) => (playerNames[index] || `Oyuncu ${index + 1}`).trim() || `Oyuncu ${index + 1}`);
+  const start = getCountryStart(country.id);
+  const players = names.map((name, index) => ({
+    id: `p${index + 1}`,
+    name,
+    seatIds: [...seatPackage[index]],
+    primarySeatId: seatPackage[index][0],
+    politicalCapital: STARTING_CAPITAL,
+    stats: {
+      decisions: 0,
+      directives: 0,
+      alignmentHits: 0,
+      vetoUses: 0,
+      interview: { loyalty: 0, fakeOpposition: 0, populist: 0 },
+      interviewCount: 0,
+    },
+  }));
+  const seats = {};
+  players.forEach((player) => player.seatIds.forEach((seatId) => (seats[seatId] = player.id)));
+
+  const state = {
+    version: 1,
+    id: `game-${Date.now()}`,
+    countryId: country.id,
+    termYears: termYears ?? country.termYears ?? TERM_YEARS,
+    year: 1,
+    players,
+    seats,
+    indicators: { ...start.indicators },
+    powerThreshold: start.powerThreshold,
+    startIndicators: { ...start.indicators },
+    yearStart: { ...start.indicators },
+    powerYearStart: start.powerThreshold,
+    phase: 'parliament_budget',
+    directive: null,
+    decisionIndex: 0,
+    decisions: [],
+    vote: null,
+    parliamentResult: null,
+    vetoAvailable: true,
+    vetoUsedThisYear: false,
+    interview: null,
+    interviewCardId: null,
+    newspaper: null,
+    election: null,
+    presidentDecisionPending: false,
+    yearDrift: null,
+    collapse: null,
+    history: [],
+    log: [],
+    usedCardIds: { president: [], treasury: [], trade: [], interior: [], foreign: [], education: [] },
+    pendingEffects: [],
+    lastEffectChain: null,
+    lastVoterDelta: null,
+    lastPendingApplied: [],
+    seatLoyalty: defaultSeatLoyalty(),
+    voterGroups: defaultVoterGroups(),
+    budget: defaultBudgetPlan(1),
+    policySettings: defaultPolicySettings(),
+    promises: [],
+  };
+
+  pushLog(
+    state,
+    `${country.name} — ${count} oyuncu, ${state.termYears} yıllık dönem. Ulusal özellik: ${country.trait.name} (${country.trait.bonusText}).`,
+    'info',
+  );
+  return state;
+}
+
+function getBudgetMultiplier(state, seatId) {
+  const level = state?.budget?.allocations?.[seatId]?.level ?? 'normal';
+  return BUDGET_LEVELS[level]?.mult ?? 1;
+}
+
+function applyBudgetOutcome(state, allocations = {}, promises = []) {
+  ensureBudgetState(state);
+  ensureSeatLoyalty(state);
+  ensureVoterGroups(state);
+  ensurePromises(state);
+  const budget = state.budget;
+  for (const seatId of MINISTRY_SEATS) {
+    const req = budget.requests?.[seatId] ?? 'normal';
+    const chosen = allocations[seatId]?.level ?? allocations[seatId] ?? budget.allocations?.[seatId]?.level ?? 'normal';
+    const level = BUDGET_LEVEL_IDS.includes(chosen) ? chosen : 'normal';
+    const condition = (allocations[seatId] && typeof allocations[seatId] === 'object') ? (allocations[seatId].condition ?? null) : null;
+    const note = (allocations[seatId] && typeof allocations[seatId] === 'object') ? (allocations[seatId].note ?? '') : '';
+    budget.allocations[seatId] = { level, note, condition };
+    const def = BUDGET_LEVELS[level];
+    adjustLoyalty(state, seatId, def.loyalty, `Bütçe: ${def.label}`);
+    if (level === 'cut') {
+      applyVoterGroupDelta(state, { workers: -0.5, youth: -0.5, bureaucracy: -0.5 }, `Bütçe kesintisi: ${SEAT_MAP[seatId].short}`);
+    } else if (level === 'boost') {
+      applyVoterGroupDelta(state, { workers: 0.3, youth: 0.3, bureaucracy: 0.5 }, `Bütçe artışı: ${SEAT_MAP[seatId].short}`);
+      // boosted budgets create small delayed fiscal pressure
+      ensurePendingEffects(state);
+      state.pendingEffects.push({
+        id: `budget:${seatId}:y${state.year}`,
+        sourceYear: state.year,
+        triggerYear: state.year + 1,
+        seatId,
+        sourceCardTitle: `${SEAT_MAP[seatId].title} Bütçesi`,
+        sourceOptionLabel: 'Yüksek Bütçe',
+        label: 'Bütçe Açığı Faturası',
+        effects: { domesticDebt: 0.6, inflation: 0.2 },
+        baraj: -1,
+        tags: ['budget'],
+        inYears: 1,
+      });
+    }
+    const negotiation = {
+      year: state.year,
+      seatId,
+      requested: req,
+      allocated: level,
+      condition: condition ?? null,
+      kept: null,
+    };
+    budget.negotiations.push(negotiation);
+    // Kulis/pazarlık notu: kesinti veya şartlı anlaşma söz kaydı oluşturur
+    if (level === 'cut' && req === 'boost') {
+      state.promises.push({
+        id: `promise:${state.year}:${seatId}:cut`,
+        year: state.year,
+        fromSeatId: 'treasury',
+        toSeatId: seatId,
+        text: `${SEAT_MAP[seatId].title} bütçe kesintisi için telafi sözü`,
+        condition: 'vote_support',
+        kept: null,
+      });
+    }
+    if (condition) {
+      state.promises.push({
+        id: `promise:${state.year}:${seatId}:cond`,
+        year: state.year,
+        fromSeatId: 'treasury',
+        toSeatId: seatId,
+        text: `${SEAT_MAP[seatId].title}: ${condition}`,
+        condition: 'custom',
+        kept: null,
+      });
+    }
+  }
+  for (const p of (Array.isArray(promises) ? promises : [])) {
+    if (!p || typeof p !== 'object') continue;
+    state.promises.push({
+      id: `promise:${state.year}:${state.promises.length + 1}`,
+      year: state.year,
+      fromSeatId: p.fromSeatId ?? 'treasury',
+      toSeatId: p.toSeatId ?? null,
+      text: p.text ?? 'Pazarlık sözü',
+      condition: p.condition ?? null,
+      kept: null,
+    });
+  }
+  budget.resolved = true;
+}
+
+export function resolveBudget(state, { allocations = {}, promises = [] } = {}) {
+  if (state.phase !== 'parliament_budget') fail('Şu anda bütçe pazarlığı beklenmiyor.');
+  const next = clone(state);
+  ensureBudgetState(next);
+  applyBudgetOutcome(next, allocations, promises);
+  next.phase = 'parliament_directive';
+  pushLog(next, 'Bütçe pazarlığı tamamlandı. Hazine tahsisleri kilitlendi.', 'info');
+  return next;
+}
+
+export function setPolicySetting(state, seatId, optionId) {
+  const allowedSeats = ['treasury','trade','interior','foreign','education'];
+  if (!allowedSeats.includes(seatId)) fail('Geçersiz bakanlık politikası.');
+  if (state.phase !== 'parliament_budget') fail('Politika ayarı sadece yıl başı bütçe aşamasında değiştirilebilir.');
+  const def = POLICY_DEFS[seatId];
+  if (!def.options.some((o) => o.id === optionId)) fail('Geçersiz politika kademesi.');
+  const next = clone(state);
+  ensurePolicySettings(next);
+  next.policySettings[seatId] = optionId;
+  pushLog(next, `${SEAT_MAP[seatId].title} politikası: ${def.options.find((o)=>o.id===optionId).label}.`, 'info');
+  return next;
+}
+
+export function chooseDirective(state, directiveId) {
+  let base = state;
+  if (state.phase === 'parliament_budget') {
+    // Backward-compat / quick flow: auto-resolve budget with defaults
+    base = resolveBudget(state, { allocations: {} });
+  }
+  if (base.phase !== 'parliament_directive') fail('Şu anda direktif seçilemez.');
+  const directive = getDirectiveChoices(base.year).find((item) => item.id === directiveId);
+  if (!directive) fail('Bu yıl için geçersiz direktif.');
+  const next = clone(base);
+  ensureUsedCardIds(next);
+  ensureBudgetState(next);
+  ensurePolicySettings(next);
+  ensurePromises(next);
+  next.directive = directive;
+  const president = getPresident(next);
+  applyOutcome(next, { effects: directive.effects, baraj: directive.baraj });
+  if (president) {
+    president.stats.directives += 1;
+    pushLog(next, `${president.name} — “${directive.title}” direktifini yayımladı.`, 'info');
+  }
+  if (checkCollapse(next, 'Cumhurbaşkanı direktifi bütçeyi sıfırladı')) return next;
+  next.decisionIndex = 0;
+  const presidentCard = getCardForSeat('president', next.year, { countryId: next.countryId, usedCardIds: next.usedCardIds.president ?? [] });
+  next.presidentDecisionPending = Boolean(presidentCard);
+  next.phase = 'parliament_decision';
+  return next;
+}
+
+function recordDecision(state, { active, option, logTone }) {
+  ensureUsedCardIds(state);
+  ensureSeatLoyalty(state);
+  ensureVoterGroups(state);
+  ensurePendingEffects(state);
+  ensureBudgetState(state);
+  const aligned = isAligned(option, state.directive);
+  const extraCapital = aligned ? ALIGN_BONUS.capital : 0;
+  const extraBaraj = aligned ? ALIGN_BONUS.baraj : 0;
+  const budgetMult = getBudgetMultiplier(state, active.seatId);
+  const scaledEffects = {};
+  for (const [k, v] of Object.entries(option.effects || {})) {
+    scaledEffects[k] = Math.round((v * budgetMult) * 10) / 10;
+  }
+  const scaledBaraj = Math.round(((option.baraj ?? 0) * budgetMult + extraBaraj) * 10) / 10;
+
+  applyOutcome(state, {
+    effects: scaledEffects,
+    baraj: scaledBaraj,
+    capitalTo: active.player.id,
+    capital: (option.capital ?? 0) + extraCapital,
+  });
+
+  const player = getPlayer(state, active.player.id);
+  player.stats.decisions += 1;
+  if (aligned) player.stats.alignmentHits += 1;
+
+  // Deterministik bakan sadakati: direktif uyumu/uyumsuzluk + karar baskısı
+  let loyaltyDelta = aligned ? 4 : -2;
+  if ((option.baraj ?? 0) < 0) loyaltyDelta -= 1;
+  if ((option.capital ?? 0) >= 2 && !aligned) loyaltyDelta -= 1;
+  if (option.tags?.includes('discipline')) loyaltyDelta += 1;
+  adjustLoyalty(state, active.seatId, loyaltyDelta, `${active.card.title}: ${option.label}`);
+
+  // 5 seçmen grubu tepkisi (deterministik)
+  const voterDelta = computeVoterGroupDelta({
+    effects: scaledEffects,
+    baraj: scaledBaraj,
+    aligned,
+    tags: option.tags ?? [],
+    capital: (option.capital ?? 0) + extraCapital,
+  });
+  applyVoterGroupDelta(state, voterDelta, `${active.card.title}: ${option.label}`);
+
+  // Gecikmeli etki / borç faturası (1-2 tur/yıl sonra)
+  let pendingAdded = null;
+  if (option.delayed && typeof option.delayed === 'object') {
+    const inYears = Math.max(1, Math.min(2, Number(option.delayed.inYears ?? option.delayed.years ?? 1)));
+    pendingAdded = {
+      id: `${active.card.id}:${option.id}:y${state.year}`,
+      sourceYear: state.year,
+      triggerYear: state.year + inYears,
+      seatId: active.seatId,
+      sourceCardTitle: active.card.title,
+      sourceOptionLabel: option.label,
+      label: option.delayed.label ?? 'Gecikmeli Etki',
+      effects: option.delayed.effects ?? {},
+      baraj: option.delayed.baraj ?? 0,
+      tags: option.tags ?? [],
+      inYears,
+    };
+    state.pendingEffects.push(pendingAdded);
+  }
+
+  const immediateSummary = describePendingEffect({ effects: scaledEffects, baraj: scaledBaraj });
+  state.lastEffectChain = pendingAdded
+    ? {
+        year: state.year,
+        seatId: active.seatId,
+        source: `${active.card.title} -> ${option.label}`,
+        immediate: immediateSummary || 'Anlık etki',
+        delayed: `${pendingAdded.inYears} yıl sonra: ${pendingAdded.label} (${describePendingEffect(pendingAdded)})`,
+        delayedItem: pendingAdded,
+      }
+    : {
+        year: state.year,
+        seatId: active.seatId,
+        source: `${active.card.title} -> ${option.label}`,
+        immediate: immediateSummary || 'Anlık etki',
+        delayed: null,
+        delayedItem: null,
+      };
+
+  state.decisions.push({
+    seatId: active.seatId,
+    playerId: player.id,
+    cardId: active.card.id,
+    cardTitle: active.card.title,
+    optionId: option.id,
+    optionLabel: option.label,
+    aligned,
+    effects: scaledEffects,
+    rawEffects: option.effects,
+    baraj: scaledBaraj,
+    capital: (option.capital ?? 0) + extraCapital,
+    loyaltyDelta,
+    voterDelta,
+    delayed: pendingAdded,
+    budgetLevel: state.budget?.allocations?.[active.seatId]?.level ?? 'normal',
+  });
+  const usedForSeat = state.usedCardIds[active.seatId] ?? [];
+  state.usedCardIds[active.seatId] = usedForSeat.includes(active.card.id) ? usedForSeat : [...usedForSeat, active.card.id];
+  pushLog(
+    state,
+    `${player.name} (${active.seat.short}): “${option.label}” kararını imzaladı.${aligned ? ' Direktife uyum primi kazandı.' : ''}`,
+    logTone ?? (aligned ? 'good' : 'neutral'),
+  );
+  if (pendingAdded) {
+    pushLog(state, `Etki zinciri: ${state.lastEffectChain.source} -> ${state.lastEffectChain.delayed}.`, 'info');
+  }
+  // Sadakat kritik eşiğin altına düştüyse deterministik uyarı
+  const loyalty = state.seatLoyalty?.[active.seatId] ?? 65;
+  if (loyalty < 35) {
+    pushLog(
+      state,
+      `Kulis uyarısı: ${active.seat.title} sadakati ${loyalty}/100. Son karar: ${active.card.title} -> ${option.label}.`,
+      'warn',
+    );
+  }
+  if (checkCollapse(state, `${active.seat.title} kararı İktidar Barajı'nı tüketti`)) return { collapsed: true };
+  return { collapsed: false, player, aligned, extraBaraj, extraCapital };
+}
+
+export function choosePresidentDecision(state, optionId) {
+  const pending = state.phase === 'parliament_president' || (state.phase === 'parliament_decision' && state.presidentDecisionPending);
+  if (!pending) fail('?u anda cumhurba?kan? karar? beklenmiyor.');
+const active = getPresidentDecision(state);
+  if (!active || !active.card) fail('Aktif cumhurbaşkanı kartı bulunamadı.');
+  const option = active.card.options.find((item) => item.id === optionId);
+  if (!option) fail('Geçersiz karar seçeneği.');
+
+  const next = clone(state);
+  const result = recordDecision(next, { active, option });
+  if (result.collapsed) return next;
+
+  next.presidentDecisionPending = false;
+  next.phase = 'parliament_decision';
+  next.decisionIndex = 0;
+  return next;
+}
+
+export function chooseDecision(state, optionId) {
+  if (state.phase === 'parliament_president' || (state.phase === 'parliament_decision' && state.presidentDecisionPending)) return choosePresidentDecision(state, optionId);
+  if (state.phase !== 'parliament_decision') fail('Şu anda bakanlık kararı beklenmiyor.');
+  const active = getActiveDecision(state);
+  if (!active || !active.card) fail('Aktif karar kartı bulunamadı.');
+  const option = active.card.options.find((item) => item.id === optionId);
+  if (!option) fail('Geçersiz karar seçeneği.');
+
+  const next = clone(state);
+  const result = recordDecision(next, { active, option });
+  if (result.collapsed) return next;
+
+  next.decisionIndex += 1;
+  if (next.decisionIndex >= MINISTRY_SEATS.length) {
+    next.phase = 'parliament_vote';
+    next.vote = { index: 0, ballots: [], order: [...VOTE_ORDER] };
+  }
+  return next;
+}
+
+export function castVote(state, ballot) {
+  if (state.phase !== 'parliament_vote') fail('Şu anda oylama yapılmıyor.');
+  if (!['confidence', 'censure'].includes(ballot)) fail('Geçersiz oy.');
+  const voter = getActiveVoter(state);
+  if (!voter) fail('Sıradaki seçmen bulunamadı.');
+
+  const next = clone(state);
+  ensureSeatLoyalty(next);
+  ensureVoterGroups(next);
+  next.vote.ballots.push({
+    seatId: voter.seatId,
+    playerId: voter.player.id,
+    ballot,
+    weight: voter.weight,
+  });
+  // Kulis/pazarlık söz takibi
+  ensurePromises(next);
+  for (const p of next.promises) {
+    if (p.year === next.year && p.toSeatId === voter.seatId && p.condition === 'vote_support' && p.kept === null) {
+      p.kept = ballot === 'confidence';
+      p.resolvedAt = 'vote';
+      pushLog(next, p.kept ? `Söz tutuldu: ${SEAT_MAP[voter.seatId]?.short ?? voter.seatId} güvenoyu verdi.` : `Söz kırıldı: ${SEAT_MAP[voter.seatId]?.short ?? voter.seatId} kesintiye rağmen gensoru verdi.`, p.kept ? 'info' : 'warn');
+    }
+  }
+  pushLog(
+    next,
+    `${voter.player.name} (${voter.seat.short}, ${voter.weight} oy): ${ballot === 'confidence' ? 'Güven' : 'Gensoru'} oyu kullandı.`,
+    ballot === 'confidence' ? 'good' : 'warn',
+  );
+  next.vote.index += 1;
+
+  if (next.vote.index < next.vote.order.length) return next;
+
+  const confidenceWeight = next.vote.ballots.filter((b) => b.ballot === 'confidence').reduce((sum, b) => sum + b.weight, 0);
+  const censureWeight = next.vote.ballots.filter((b) => b.ballot === 'censure').reduce((sum, b) => sum + b.weight, 0);
+  const censurePassed = censureWeight > confidenceWeight;
+
+  next.parliamentResult = {
+    confidenceWeight,
+    censureWeight,
+    censurePassed,
+    outcome: null,
+    vetoUsed: false,
+    finalBarajDelta: 0,
+    finalEffects: {},
+  };
+
+  if (!censurePassed) {
+    applyOutcome(next, { effects: CONFIDENCE_BONUS.effects, baraj: CONFIDENCE_BONUS.baraj });
+    for (const seatId of ['president','treasury','trade','interior','foreign','education']) adjustLoyalty(next, seatId, 1, 'Güven oyu kabul edildi');
+    applyVoterGroupDelta(next, { workers: 0.5, business: 0.5, retirees: 0.5, youth: 0.5, bureaucracy: 1 }, 'Güven oyu');
+    next.parliamentResult.outcome = 'confidence';
+    next.parliamentResult.finalBarajDelta = CONFIDENCE_BONUS.baraj;
+    next.parliamentResult.finalEffects = CONFIDENCE_BONUS.effects;
+    next.phase = 'parliament_result';
+    pushLog(next, 'Meclis güven oylamasını hükümet lehine sonuçlandırdı (+4 Baraj, +1 Halk Desteği).', 'good');
+    return next;
+  }
+
+  if (next.vetoAvailable) {
+    next.phase = 'parliament_veto';
+    pushLog(next, 'Gensoru kabul edildi! Cumhurbaşkanı’nın yıllık veto hakkı devrede.', 'warn');
+    return next;
+  }
+
+  applyOutcome(next, { effects: CENSURE_PENALTY.effects, baraj: CENSURE_PENALTY.baraj });
+  for (const seatId of ['president','treasury','trade','interior','foreign','education']) adjustLoyalty(next, seatId, -3, 'Gensoru kabul edildi (veto yok)');
+  applyVoterGroupDelta(next, { workers: -2, business: -1.5, retirees: -1, youth: -1, bureaucracy: -2 }, 'Gensoru h?k?meti sarst?');
+  next.parliamentResult.outcome = 'censure';
+  next.parliamentResult.finalBarajDelta = CENSURE_PENALTY.baraj;
+  next.parliamentResult.finalEffects = CENSURE_PENALTY.effects;
+  next.phase = 'parliament_result';
+  pushLog(next, 'Gensoru kabul edildi; veto hakkı kalmadığı için hükümet ağır yara aldı.', 'danger');
+  if (checkCollapse(next, 'Meclis’teki gensoru hükümeti düşürdü')) return next;
+  return next;
+}
+
+export function resolveVeto(state, useVeto) {
+  if (state.phase !== 'parliament_veto') fail('Şu anda veto kararı beklenmiyor.');
+  const next = clone(state);
+  ensureSeatLoyalty(next);
+  ensureVoterGroups(next);
+  const president = getPresident(next);
+
+  if (useVeto) {
+    if (!next.vetoAvailable) fail('Bu y?l?n veto hakk? zaten kullan?ld?.');
+    next.vetoAvailable = false;
+    next.vetoUsedThisYear = true;
+    if (president) president.stats.vetoUses += 1;
+    applyOutcome(next, { effects: VETO_COST.effects, baraj: VETO_COST.baraj });
+    adjustLoyalty(next, 'president', -1, 'Veto kullan?ld?');
+    for (const seatId of ['treasury','trade','interior','foreign','education']) adjustLoyalty(next, seatId, -1, 'Cumhurba?kan? vetosu koalisyonu gerdi');
+    applyVoterGroupDelta(next, { bureaucracy: -1, business: -0.5, workers: 0.5 }, 'Veto ile gensoru d???r?ld?');
+    next.parliamentResult.outcome = 'veto';
+    next.parliamentResult.vetoUsed = true;
+    next.parliamentResult.finalBarajDelta = VETO_COST.baraj;
+    next.parliamentResult.finalEffects = VETO_COST.effects;
+    next.phase = 'parliament_result';
+    pushLog(next, `${president?.name ?? 'Cumhurba?kan?'} y?ll?k veto hakk?n? kulland?; gensoru d??t? (maliyet: ?2 Baraj).`, 'warn');
+    if (checkCollapse(next, 'Vetonun siyasi maliyeti ?ktidar Baraj?\'n? t?ketti')) return next;
+    return next;
+  }
+
+  applyOutcome(next, { effects: CENSURE_PENALTY.effects, baraj: CENSURE_PENALTY.baraj });
+  for (const seatId of ['president','treasury','trade','interior','foreign','education']) adjustLoyalty(next, seatId, -3, 'Gensoru kabul edildi');
+  applyVoterGroupDelta(next, { workers: -2, business: -1.5, retirees: -1, youth: -1, bureaucracy: -2 }, 'Gensoru h?k?meti sarst?');
+  next.parliamentResult.outcome = 'censure';
+  next.parliamentResult.finalBarajDelta = CENSURE_PENALTY.baraj;
+  next.parliamentResult.finalEffects = CENSURE_PENALTY.effects;
+  next.phase = 'parliament_result';
+  pushLog(next, 'Cumhurba?kan? vetoyu kullanmad?; h?k?met gensoruyla sars?ld?.', 'danger');
+  if (checkCollapse(next, 'Meclis\'teki gensoru h?k?meti d???rd?')) return next;
+  return next;
+}
+
+export function proceedToInterview(state) {
+  if (state.phase !== 'parliament_result') fail('Önce meclis oylaması sonuçlanmalı.');
+  const next = clone(state);
+  const card = getInterviewForYear(next.year);
+  const preferredPlayer = getPlayerBySeat(next, card.preferredSeat);
+  const guest = preferredPlayer ?? next.players.find((player) => !player.seatIds.includes('president')) ?? next.players[0];
+  next.interview = {
+    cardId: card.id,
+    guestPlayerId: guest.id,
+    step: 0,
+    answers: [],
+    totals: { effects: {}, capital: 0, baraj: 0 },
+    complete: false,
+  };
+  const brokenPromises = (next.promises || []).filter((p) => p.year === next.year && p.kept === false);
+  next.interview.brokenPromises = brokenPromises.map((p) => ({ ...p }));
+  next.phase = 'interview_dialogue';
+  pushLog(next, `Röportaj stüdyosu: ${guest.name} canlı yayında “${card.title}” dosyasıyla karşı karşıya.`, 'info');
+  if (brokenPromises.length > 0) {
+    pushLog(next, `Kulis notu: ${brokenPromises.length} pazarlık sözü tutulmadı; röportajda baskı artacak.`, 'warn');
+  }
+  return next;
+}
+
+export function answerInterview(state, type) {
+  if (state.phase !== 'interview_dialogue') fail('Şu anda röportaj cevabı beklenmiyor.');
+  const card = getInterviewForYear(state.year);
+  const stepData = card.steps[state.interview.step];
+  const response = stepData?.responses?.[type];
+  const bubble = BUBBLE_TYPES[type];
+  if (!response || !bubble) fail('Geçersiz röportaj balonu.');
+
+  const next = clone(state);
+  ensureSeatLoyalty(next);
+  ensureVoterGroups(next);
+  ensurePendingEffects(next);
+  const guest = getPlayer(next, next.interview.guestPlayerId);
+  applyOutcome(next, {
+    effects: response.effects,
+    baraj: response.baraj,
+    capitalTo: guest.id,
+    capital: response.capital,
+  });
+  guest.stats.interview[type] += 1;
+  guest.stats.interviewCount += 1;
+
+  // Deterministik bakan sadakati: r?portaj se?imi
+  const guestSeatId = guest.primarySeatId || guest.seatIds?.[0] || 'president';
+  const loyaltyDelta = type === 'loyalty' ? 3 : type === 'fakeOpposition' ? -6 : -2;
+  adjustLoyalty(next, guestSeatId, loyaltyDelta, `R?portaj: ${bubble.label}`);
+
+  // Seçmen gruplar? r?portaj tepkisi
+  const interviewVoterDelta = computeVoterGroupDelta({
+    effects: response.effects,
+    baraj: response.baraj,
+    aligned: type === 'loyalty',
+    tags: type === 'populist' ? ['populist'] : type === 'fakeOpposition' ? ['reform'] : ['discipline'],
+  });
+  applyVoterGroupDelta(next, interviewVoterDelta, `R?portaj: ${bubble.label}`);
+
+  const answer = {
+    step: next.interview.step,
+    stepNumber: next.interview.step + 1,
+    type,
+    typeLabel: bubble.label,
+    quote: response.quote,
+    effects: response.effects,
+    capital: response.capital,
+    baraj: response.baraj,
+  };
+  next.interview.answers.push(answer);
+  for (const [key, value] of Object.entries(response.effects)) {
+    next.interview.totals.effects[key] = roundIndicator(key, (next.interview.totals.effects[key] ?? 0) + value);
+  }
+  next.interview.totals.capital += response.capital;
+  next.interview.totals.baraj += response.baraj;
+
+  pushLog(
+    next,
+    `R?portaj ${answer.stepNumber}/3 ? ${guest.name} ${bubble.label} balonunu se?ti.`,
+    type === 'loyalty' ? 'good' : type === 'fakeOpposition' ? 'warn' : 'info',
+  );
+
+  const loyaltyAfter = next.seatLoyalty?.[guestSeatId] ?? 65;
+  if (loyaltyAfter < 35) {
+    pushLog(
+      next,
+      `Kulis sızıntısı: ${SEAT_MAP[guestSeatId]?.title ?? guestSeatId} sadakati ${loyaltyAfter}/100. Neden: R?portajda "${bubble.label}" se?imi.`,
+      'warn',
+    );
+  }
+
+  if (checkCollapse(next, 'Röportajdaki a??klamalar ?ktidar Baraj?\'n? eritti')) return next;
+
+  if (next.interview.step + 1 >= card.steps.length) {
+    next.interview.complete = true;
+    next.phase = 'interview_done';
+  } else {
+    next.interview.step += 1;
+  }
+  return next;
+}
+
+export function computeEconomicDrift(indicators) {
+  let baraj = 0;
+  const notes = [];
+  if (indicators.inflation >= 20) {
+    const loss = Math.min(4, Math.ceil((indicators.inflation - 15) / 10));
+    baraj -= loss;
+    notes.push(`Yüksek enflasyon: −${loss} Baraj`);
+  }
+  if (indicators.gdp < 0) {
+    baraj -= 2;
+    notes.push('Daralma: −2 Baraj');
+  }
+  if (indicators.trade < -30) {
+    baraj -= 2;
+    notes.push('Derin ticaret açığı: −2 Baraj');
+  }
+  if (indicators.social < 40) {
+    baraj -= 3;
+    notes.push('Sosyal huzursuzluk: −3 Baraj');
+  }
+  if (indicators.support < 35) {
+    baraj -= 3;
+    notes.push('Halk desteği erimesi: −3 Baraj');
+  }
+  if (indicators.inflation <= 8 && indicators.gdp >= 2) {
+    baraj += 2;
+    notes.push('Fiyat istikrarı + büyüme: +2 Baraj');
+  }
+  if (indicators.social >= 68) {
+    baraj += 1;
+    notes.push('Sokakta sükûnet: +1 Baraj');
+  }
+  if (indicators.education >= 78) {
+    baraj += 1;
+    notes.push('Nitelikli işgücü: +1 Baraj');
+  }
+  if (indicators.support >= 62) {
+    baraj += 1;
+    notes.push('Güçlü halk desteği: +1 Baraj');
+  }
+  baraj = Math.max(-8, Math.min(4, baraj));
+  return { baraj, notes };
+}
+
+export function publishNewspaper(state) {
+  if (state.phase !== 'interview_done') fail('Önce röportaj tamamlanmalı.');
+  const next = clone(state);
+  ensureVoterGroups(next);
+  ensureSeatLoyalty(next);
+  ensurePendingEffects(next);
+  ensurePolicySettings(next);
+  ensureBudgetState(next);
+  ensurePromises(next);
+  const country = COUNTRY_MAP[next.countryId];
+  // Yıl sonu politika simülasyonu (slider/kademe etkileri)
+  const policyYear = computePolicyYearEffects(next.policySettings);
+  if (Object.keys(policyYear.effects).length > 0) {
+    applyOutcome(next, { effects: policyYear.effects, baraj: 0 });
+    applyVoterGroupDelta(next, computeVoterGroupDelta({ effects: policyYear.effects, baraj: 0, aligned: false, tags: ['policy'] }), 'Yıl sonu politika etkisi');
+    for (const note of policyYear.notes) pushLog(next, `Politika etkisi: ${note}`, 'info');
+  }
+  const beforePower = next.powerThreshold;
+  const drift = computeEconomicDrift(next.indicators);
+  const mandateDrift = computeVoterMandateDrift(next.voterGroups);
+  next.yearDrift = drift;
+  next.yearMandateDrift = mandateDrift;
+  next.powerThreshold = Math.min(100, Math.round((beforePower + drift.baraj + mandateDrift.baraj) * 10) / 10);
+
+  const card = getInterviewForYear(next.year);
+  const guest = getPlayer(next, next.interview.guestPlayerId);
+  const lastAnswer = next.interview.answers[next.interview.answers.length - 1] ?? null;
+  const yearPowerDelta = Math.round((next.powerThreshold - next.powerYearStart) * 10) / 10;
+  const driftDelta = Math.round((next.powerThreshold - beforePower) * 10) / 10;
+
+  const story = buildNewspaperStory({
+    country,
+    year: next.year,
+    indicators: { ...next.indicators, powerThreshold: next.powerThreshold },
+    before: next.yearStart,
+    directive: next.directive,
+    decisions: next.decisions,
+    guestName: guest?.name ?? 'Konuk',
+    lastAnswer,
+    powerDelta: yearPowerDelta,
+    drift: { ...drift, baraj: driftDelta, mandateBaraj: mandateDrift.baraj, mandateNotes: mandateDrift.notes },
+    parliamentResult: next.parliamentResult,
+  });
+
+  next.newspaper = {
+    ...story,
+    year: next.year,
+    powerThreshold: next.powerThreshold,
+    powerStart: next.powerYearStart,
+    powerDelta: yearPowerDelta,
+    powerBeforeDrift: beforePower,
+    drift: { ...drift, baraj: driftDelta },
+    mandateDrift,
+    policyYear,
+    budget: next.budget ? structuredClone(next.budget) : null,
+    promises: (next.promises || []).filter((p) => p.year === next.year).map((p) => ({ ...p })),
+    brokenPromises: (next.promises || []).filter((p) => p.year === next.year && p.kept === false).map((p) => ({ ...p })),
+    voterGroups: { ...next.voterGroups },
+    voterDelta: next.lastVoterDelta ?? null,
+    indicators: { ...next.indicators },
+    before: { ...next.yearStart },
+    interview: { guestId: guest?.id ?? null, guestName: guest?.name ?? 'Konuk', cardTitle: card.title, answers: next.interview.answers },
+    directiveTitle: next.directive?.title ?? null,
+  };
+
+  next.history.push({
+    year: next.year,
+    headline: story.headline,
+    indicators: { ...next.indicators },
+    deltas: { ...story.deltas },
+    powerThreshold: next.powerThreshold,
+    powerDelta: yearPowerDelta,
+    driftBaraj: driftDelta,
+    mandateBaraj: mandateDrift.baraj,
+    voterGroups: { ...next.voterGroups },
+  });
+
+  next.phase = 'newspaper';
+  pushLog(next, `${country.name} ${next.year}. yıl gazetesi çıktı: “${story.headline}”`, 'info');
+  if (checkCollapse(next, 'Yıl sonu bilançosu ve ekonomik rüzgâr İktidar Barajı\'nı sıfırladı')) return next;
+  return next;
+}
+
+export function advanceFromNewspaper(state) {
+  if (state.phase !== 'newspaper') fail('Önce yıl sonu gazetesi kapatılmalı.');
+  if (state.year >= state.termYears) return beginElection(state);
+  const next = clone(state);
+  startYear(next, next.year + 1);
+  pushLog(next, `${next.year}. yasama yılı açıldı. Cumhurbaşkanı direktifi bekleniyor.`, 'info');
+  return next;
+}
+
+// ---------------------------------------------------------------------------
+// SEÇİM GECESİ
+// ---------------------------------------------------------------------------
+
+const ROLE_TITLES = {
+  president: 'Kürsünün Sahibi',
+  treasury: 'Bütçe Sihirbazı',
+  trade: 'Pazar Avcısı',
+  interior: 'Düzenin Bekçisi',
+  foreign: 'Kadim Diplomat',
+  education: 'Fikir İşçisi',
+};
+
+const TYPE_TITLES = {
+  loyalty: 'Sadakatin Sesi',
+  fakeOpposition: 'Kurnaz Muhalif',
+  populist: 'Halkın Popülisti',
+};
+
+const ORDER = ['loyalty', 'fakeOpposition', 'populist'];
+
+function capitalScore(state, player) {
+  const isPresident = player.seatIds.includes('president');
+  const rows = [
+    { label: 'Temel Puan', value: 12 },
+    { label: 'Siyasi Sermaye', value: Math.round(player.politicalCapital * 1.25 * 10) / 10 },
+    { label: 'Halk Desteği', value: Math.round(state.indicators.support * 0.35 * 10) / 10 },
+    { label: 'Sosyal Huzur', value: Math.round(state.indicators.social * 0.08 * 10) / 10 },
+    { label: 'Eğitim & Verimlilik', value: Math.round(state.indicators.education * 0.05 * 10) / 10 },
+    { label: 'İktidar Barajı', value: Math.round((state.powerThreshold - 50) * 0.15 * 10) / 10 },
+    { label: 'Koltuk Ağırlığı', value: isPresident ? 3 : 0 },
+    { label: 'Direktif Uyumu', value: Math.round(player.stats.alignmentHits * 0.4 * 10) / 10 },
+  ].filter((row) => row.value !== 0);
+  const score = Math.round(rows.reduce((sum, row) => sum + row.value, 0) * 10) / 10;
+  return { score, rows };
+}
+
+function assignTitles(players) {
+  const titles = {};
+  for (const player of players) {
+    const counts = player.stats.interview;
+    const total = ORDER.reduce((sum, key) => sum + (counts[key] ?? 0), 0);
+    if (total === 0) {
+      titles[player.id] = ROLE_TITLES[player.primarySeatId] ?? 'Kürsü Yolcusu';
+      continue;
+    }
+    const max = Math.max(...ORDER.map((key) => counts[key] ?? 0));
+    const winners = ORDER.filter((key) => (counts[key] ?? 0) === max);
+    titles[player.id] = winners.length === 1 ? TYPE_TITLES[winners[0]] : 'Kamuoyu Sanatçısı';
+  }
+  return titles;
+}
+
+function buildElection(state) {
+  const scored = state.players.map((player, orderIndex) => {
+    const { score, rows } = capitalScore(state, player);
+    return {
+      playerId: player.id,
+      name: player.name,
+      seatLabel: describeSeatList(player.seatIds),
+      primarySeatId: player.primarySeatId,
+      politicalCapital: player.politicalCapital,
+      score,
+      weight: score ** 2,
+      rows,
+      orderIndex,
+    };
+  });
+  const totalWeight = scored.reduce((sum, item) => sum + item.weight, 0) || 1;
+  scored.forEach((item) => {
+    item.share = Math.round((item.weight / totalWeight) * 1000) / 10;
+  });
+  scored.sort((a, b) => b.score - a.score || b.politicalCapital - a.politicalCapital || a.orderIndex - b.orderIndex);
+  scored.forEach((item, index) => {
+    item.rank = index + 1;
+  });
+  const topTwo = scored.slice(0, 2).map((item) => item.playerId);
+  const top = scored[0];
+  const outrightWinnerId = scored.length > 1 && top.share > 50 ? top.playerId : scored.length === 1 ? top.playerId : null;
+  const kingmakers = state.players.map((player) => player.id).filter((id) => !topTwo.includes(id));
+  return {
+    scores: scored,
+    topTwo,
+    outrightWinnerId,
+    kingmakers,
+    kingmakerIndex: 0,
+    kingmakerVotes: [],
+    transfers: Object.fromEntries(topTwo.map((id) => [id, 0])),
+    finalTotals: null,
+    winnerId: null,
+    runnerUpId: null,
+    method: null,
+    titles: assignTitles(state.players),
+    kingmakerStars: [],
+  };
+}
+
+export function beginElection(state) {
+  if (state.phase !== 'newspaper' || state.year < state.termYears) fail('Seçim gecesi için dönem tamamlanmalı.');
+  const next = clone(state);
+  next.election = buildElection(next);
+  next.phase = 'election_ballot';
+  pushLog(next, 'Seçim gecesi başladı: sandıklar kapandı, açılış için hazır.', 'info');
+  return next;
+}
+
+export function openBallot(state) {
+  if (state.phase !== 'election_ballot') fail('Sandık şu anda açılamaz.');
+  const next = clone(state);
+  next.phase = 'election_capital';
+  pushLog(next, 'Sandıklar açıldı; Siyasi Sermaye skorları hesaplandı.', 'info');
+  return next;
+}
+
+function finalizeElection(next, method) {
+  const election = next.election;
+  const [firstId, secondId] = election.topTwo;
+  const finalTotals = {};
+  if (method === 'outright') {
+    for (const id of election.topTwo) {
+      finalTotals[id] = election.scores.find((item) => item.playerId === id).score;
+    }
+  } else {
+    for (const id of election.topTwo) {
+      const base = election.scores.find((item) => item.playerId === id).score;
+      finalTotals[id] = Math.round((base + (election.transfers[id] ?? 0)) * 10) / 10;
+    }
+  }
+  let winnerId;
+  let runnerUpId;
+  if (election.outrightWinnerId && method === 'outright') {
+    winnerId = election.outrightWinnerId;
+    runnerUpId = election.topTwo.find((id) => id !== winnerId);
+  } else {
+    if (finalTotals[firstId] > finalTotals[secondId]) {
+      winnerId = firstId;
+      runnerUpId = secondId;
+    } else if (finalTotals[secondId] > finalTotals[firstId]) {
+      winnerId = secondId;
+      runnerUpId = firstId;
+    } else {
+      // Beraberlikte ikinci turda daha fazla siyasi sermaye kazanır.
+      const aPlayer = getPlayer(next, firstId);
+      const bPlayer = getPlayer(next, secondId);
+      winnerId = aPlayer.politicalCapital >= bPlayer.politicalCapital ? firstId : secondId;
+      runnerUpId = winnerId === firstId ? secondId : firstId;
+    }
+  }
+  election.finalTotals = finalTotals;
+  election.winnerId = winnerId;
+  election.runnerUpId = runnerUpId;
+  election.method = method;
+  election.kingmakerStars = election.kingmakerVotes.filter((vote) => vote.finalistId === winnerId).map((vote) => vote.playerId);
+  next.phase = 'election_headline';
+  const winner = getPlayer(next, winnerId);
+  pushLog(next, `Seçim gecesi: ${winner.name} sandıktan ${election.titles[winnerId]} unvanıyla çıktı.`, 'good');
+}
+
+export function advanceFromCapital(state) {
+  if (state.phase !== 'election_capital') fail('Siyasi Sermaye ekranında değilsiniz.');
+  const next = clone(state);
+  if (next.election.outrightWinnerId) {
+    finalizeElection(next, 'outright');
+    return next;
+  }
+  next.phase = 'election_kingmaker';
+  next.election.kingmakerIndex = 0;
+  pushLog(next, 'İlk turda salt çoğunluk yok; kral yapıcı turu başlıyor.', 'info');
+  return next;
+}
+
+export function getActiveKingmaker(state) {
+  if (state.phase !== 'election_kingmaker' || !state.election) return null;
+  const playerId = state.election.kingmakers[state.election.kingmakerIndex];
+  if (!playerId) return null;
+  return getPlayer(state, playerId);
+}
+
+export function castKingmakerVote(state, finalistId) {
+  if (state.phase !== 'election_kingmaker') fail('Kral yapıcı turu aktif değil.');
+  const election = state.election;
+  if (!election.topTwo.includes(finalistId)) fail('Geçersiz finalist.');
+  const voter = getActiveKingmaker(state);
+  if (!voter) fail('Sıradaki kral yapıcı bulunamadı.');
+  const next = clone(state);
+  const el = next.election;
+  const scoreItem = el.scores.find((item) => item.playerId === voter.id);
+  const weight = scoreItem?.score ?? 0;
+  el.kingmakerVotes.push({ playerId: voter.id, name: voter.name, finalistId, weight });
+  el.transfers[finalistId] = Math.round(((el.transfers[finalistId] ?? 0) + weight) * 10) / 10;
+  el.kingmakerIndex += 1;
+  pushLog(
+    next,
+    `Kral yapıcı ${voter.name}, ${getPlayer(next, finalistId).name} lehine ${weight} puanlık destek açıkladı.`,
+    'info',
+  );
+
+  if (el.kingmakerIndex >= el.kingmakers.length) {
+    finalizeElection(next, 'kingmaker');
+  }
+  return next;
+}
+
+export function getWinner(state) {
+  if (!state?.election?.winnerId) return null;
+  return getPlayer(state, state.election.winnerId);
+}
+
+// Yardımcı: test ve UI için seçim başlığı.
+export function buildElectionHeadline(state) {
+  const winner = getWinner(state);
+  if (!winner) return null;
+  const election = state.election;
+  return `SANDIĞIN GALİBİ: ${election.titles[winner.id].toLocaleUpperCase('tr-TR')} ${winner.name.toLocaleUpperCase('tr-TR')}`;
+}
+
+export { MINISTRY_SEATS, SEATS, SEAT_MAP, INDICATOR_KEYS, INDICATORS };
