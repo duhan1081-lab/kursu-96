@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createGame, createLobbyGame, getScene, normalizeGameState } from '../game/engine';
-import { createRoom as createRoomMeta, joinRoom as joinRoomMeta, leaveRoom as leaveRoomMeta, loadRoomMeta, pullRoomState, pushRoomState, subscribeRoom } from '../services/room';
+import { createRoom as createRoomMeta, joinRoom as joinRoomMeta, leaveRoom as leaveRoomMeta, loadRoomMeta, pullRoomState, pushRoomState, subscribeRoom, updateRoomMeta } from '../services/room';
 
 const GAME_KEY = 'kursu96:game:v1';
 const SETUP_KEY = 'kursu96:setup:v1';
@@ -147,16 +147,31 @@ export default function useGameSession() {
     try { window.localStorage.setItem(SETUP_KEY, JSON.stringify({ countryId: cleanSetup.countryId, playerCount: cleanSetup.playerCount, playerNames: cleanSetup.playerNames })); } catch {}
     setSavedSetup({ countryId: cleanSetup.countryId, playerCount: cleanSetup.playerCount, playerNames: cleanSetup.playerNames });
     const next = createLobbyGame(cleanSetup);
-    // if single-device setup provided all names, prefill slots
-    if (Array.isArray(setup.playerNames)) {
-      next.lobby.slots.forEach((slot, i) => {
-        const name = setup.playerNames[i];
-        const avatar = setup.playerAvatars?.[i];
-        if (name) slot.name = name;
-        if (avatar) slot.avatar = avatar;
-        slot.connected = Boolean(slot.name);
-        if (next.players[i]) { next.players[i].name = slot.name || next.players[i].name; next.players[i].avatar = slot.avatar; }
-      });
+    // Prefill ONLY host slot. Other slots stay empty silhouettes so players can join by code.
+    const hostAvatar = setup.hostAvatar || setup.playerAvatars?.[0] || 'president';
+    const hostName = (setup.hostName || setup.playerNames?.[0] || 'Oyuncu 1').trim() || 'Oyuncu 1';
+    next.lobby.slots.forEach((slot, i) => {
+      if (i === 0) {
+        slot.name = hostName;
+        slot.avatar = hostAvatar;
+        slot.connected = true;
+        slot.isHost = true;
+      } else {
+        slot.name = '';
+        slot.connected = false;
+        slot.isHost = false;
+        // keep avatar preset as visual hint but slot is empty
+        slot.avatar = setup.playerAvatars?.[i] || slot.avatar;
+      }
+      if (next.players[i]) {
+        next.players[i].name = slot.name || `Oyuncu ${i + 1}`;
+        next.players[i].avatar = slot.avatar;
+      }
+    });
+    // Ensure room host identity is bound
+    if (room?.code) {
+      const meta = updateRoomMeta({ slotId: 'slot1', playerId: next.players[0]?.id || 'p1' });
+      setRoom(meta);
     }
     commit(next);
     setError('');
@@ -180,13 +195,19 @@ export default function useGameSession() {
     return meta;
   }, [commit]);
 
+  const bindRoomPlayer = useCallback((slotId, playerId) => {
+    const meta = updateRoomMeta({ slotId, playerId });
+    setRoom(meta);
+    return meta;
+  }, []);
+
   const leaveRoom = useCallback(() => {
     leaveRoomMeta();
     setRoom(null);
   }, []);
 
   return useMemo(
-    () => ({ game, apply, startGame, startLobbyGame, quitToSetup, restartSameSetup, savedSetup, error, clearError, room, hostRoom, joinRoom, leaveRoom }),
-    [game, apply, startGame, startLobbyGame, quitToSetup, restartSameSetup, savedSetup, error, clearError, room, hostRoom, joinRoom, leaveRoom],
+    () => ({ game, apply, startGame, startLobbyGame, quitToSetup, restartSameSetup, savedSetup, error, clearError, room, hostRoom, joinRoom, leaveRoom, bindRoomPlayer }),
+    [game, apply, startGame, startLobbyGame, quitToSetup, restartSameSetup, savedSetup, error, clearError, room, hostRoom, joinRoom, leaveRoom, bindRoomPlayer],
   );
 }

@@ -1457,7 +1457,14 @@ function normalizeLobby(state) {
   const slots = Array.isArray(state.lobby.slots) ? state.lobby.slots : [];
   state.lobby.slots = Array.from({ length: capacity }, (_, i) => {
     const existing = slots[i] || slots.find((x) => x?.id === `slot${i + 1}`) || {};
-    return makeLobbySlot(i, { name: existing.name ?? state.players?.[i]?.name ?? '', avatar: existing.avatar ?? AVATAR_PRESETS[i % AVATAR_PRESETS.length], isHost: i === 0, connected: Boolean(existing.connected || existing.name || state.players?.[i]?.name) });
+    const name = typeof existing.name === 'string' ? existing.name : (i === 0 ? (state.players?.[i]?.name ?? '') : '');
+    const connected = Boolean(existing.connected) || (typeof existing.name === 'string' && existing.name.trim().length > 0);
+    return makeLobbySlot(i, {
+      name,
+      avatar: existing.avatar ?? state.players?.[i]?.avatar ?? AVATAR_PRESETS[i % AVATAR_PRESETS.length],
+      isHost: i === 0,
+      connected: i === 0 ? true : connected,
+    });
   });
   if (!state.lobby.hostSlotId) state.lobby.hostSlotId = 'slot1';
   return state.lobby;
@@ -1725,4 +1732,12 @@ export function confirmCabinet(state) {
 export function getLobbySlots(state) {
   normalizeLobby(state);
   return state.lobby.slots;
+}
+
+export function canLocalPlayerVote({ roomMode, localPlayerId, voterId }) {
+  // Pass-and-play (no room): anyone can vote on the shared device.
+  if (!roomMode) return true;
+  // Online/room mode: only the bound local player may vote, and only for themselves.
+  if (!localPlayerId) return false;
+  return voterId === localPlayerId;
 }

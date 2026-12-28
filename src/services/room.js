@@ -53,7 +53,7 @@ export function saveRoomMeta(meta) {
 
 export async function createRoom() {
   const code = generateRoomCode();
-  const meta = { code, role: 'host', configured: isRoomConfigured(), createdAt: Date.now() };
+  const meta = { code, role: 'host', configured: isRoomConfigured(), createdAt: Date.now(), slotId: 'slot1', playerId: 'p1' };
   saveRoomMeta(meta);
   return meta;
 }
@@ -61,9 +61,16 @@ export async function createRoom() {
 export async function joinRoom(codeInput) {
   const code = normalizeRoomCode(codeInput);
   if (!code) throw new Error('Oda kodu 6 haneli olmalı.');
-  const meta = { code, role: 'guest', configured: isRoomConfigured(), joinedAt: Date.now() };
+  const meta = { code, role: 'guest', configured: isRoomConfigured(), joinedAt: Date.now(), slotId: null, playerId: null };
   saveRoomMeta(meta);
   return meta;
+}
+
+export function updateRoomMeta(patch) {
+  const current = loadRoomMeta() || {};
+  const next = { ...current, ...patch };
+  saveRoomMeta(next);
+  return next;
 }
 
 export function leaveRoom() {

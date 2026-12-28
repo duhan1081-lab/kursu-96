@@ -28,6 +28,7 @@ import {
   castPresidentVote,
   assignCabinetSeat,
   confirmCabinet,
+  canLocalPlayerVote,
   createGame,
   getActiveDecision,
   getPresidentDecision,
@@ -1121,6 +1122,44 @@ describe('Bütçe pazarlığı ve politikalar', () => {
 
 
 describe('Lobi / Cumhurbaşkanı seçimi / Kabine atama', () => {
+  it('online oda lobisi sadece host slotunu doldurur, diğerleri boş silüettir', () => {
+    const state = createLobbyGame({ countryId: 'tr', playerCount: 4, hostName: 'Host', hostAvatar: 'president', roomCode: '123456' });
+    expect(state.lobby.slots).toHaveLength(4);
+    expect(state.lobby.slots[0].name).toBe('Host');
+    expect(state.lobby.slots[0].connected).toBe(true);
+    expect(state.lobby.slots[0].avatar).toBe('president');
+    expect(state.lobby.slots[1].name).toBe('');
+    expect(state.lobby.slots[1].connected).toBe(false);
+    expect(state.lobby.slots[2].name).toBe('');
+    expect(state.lobby.slots[3].connected).toBe(false);
+  });
+
+  it('host slot adı ve avatarı güncellenebilir', () => {
+    let state = createLobbyGame({ countryId: 'tr', playerCount: 3, hostName: 'Host', hostAvatar: 'president' });
+    state = updateLobbySlot(state, 'slot1', { name: 'Yeni Host', avatar: 'anchor_tarik' });
+    expect(state.lobby.slots[0].name).toBe('Yeni Host');
+    expect(state.lobby.slots[0].avatar).toBe('anchor_tarik');
+    expect(state.players[0].name).toBe('Yeni Host');
+    expect(state.players[0].avatar).toBe('anchor_tarik');
+  });
+
+  it('joinLobby boş slota isim+avatar ile katılır', () => {
+    let state = createLobbyGame({ countryId: 'tr', playerCount: 3, hostName: 'Host', hostAvatar: 'president' });
+    state = joinLobby(state, { name: 'Misafir', avatar: 'trade' });
+    expect(state.lobby.slots[1].name).toBe('Misafir');
+    expect(state.lobby.slots[1].avatar).toBe('trade');
+    expect(state.lobby.slots[1].connected).toBe(true);
+    expect(state.lobby.slots[2].connected).toBe(false);
+  });
+
+  it('online odada sadece kendi adına oy verilebilir; tek cihazda serbest', () => {
+    expect(canLocalPlayerVote({ roomMode: false, localPlayerId: null, voterId: 'p1' })).toBe(true);
+    expect(canLocalPlayerVote({ roomMode: false, localPlayerId: null, voterId: 'p2' })).toBe(true);
+    expect(canLocalPlayerVote({ roomMode: true, localPlayerId: 'p1', voterId: 'p1' })).toBe(true);
+    expect(canLocalPlayerVote({ roomMode: true, localPlayerId: 'p1', voterId: 'p2' })).toBe(false);
+    expect(canLocalPlayerVote({ roomMode: true, localPlayerId: null, voterId: 'p1' })).toBe(false);
+  });
+
   it('lobi oluşturur, slot günceller ve seçim başlatır', () => {
     let state = createLobbyGame({ countryId: 'de', playerCount: 4, hostName: 'Host', hostAvatar: 'president', roomCode: '123456' });
     expect(state.phase).toBe('lobby');

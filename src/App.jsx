@@ -91,7 +91,7 @@ function ErrorToast({ message, onClose }) {
 }
 
 export default function App() {
-  const { game, apply, startGame, startLobbyGame, quitToSetup, restartSameSetup, savedSetup, error, clearError, room, hostRoom, joinRoom, leaveRoom } = useGameSession();
+  const { game, apply, startGame, startLobbyGame, quitToSetup, restartSameSetup, savedSetup, error, clearError, room, hostRoom, joinRoom, leaveRoom, bindRoomPlayer } = useGameSession();
   const [helpOpen, setHelpOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
@@ -177,9 +177,28 @@ export default function App() {
   const handlePolicy = useCallback((seatId, optionId) => apply((state) => setPolicySetting(state, seatId, optionId)), [apply]);
   const handleDirective = useCallback((directiveId) => apply((state) => chooseDirective(state, directiveId)), [apply]);
   const handleUpdateLobbySlot = useCallback((slotId, patch) => apply((state) => updateLobbySlot(state, slotId, patch)), [apply]);
-  const handleJoinLobby = useCallback((payload) => apply((state) => joinLobby(state, payload)), [apply]);
+  const handleJoinLobby = useCallback((payload) => apply((state) => {
+    const next = joinLobby(state, payload);
+    // bind local identity for online/room mode
+    if (room?.code) {
+      // find which slot was just filled (last connected empty-before slot)
+      const slot = next.lobby?.slots?.find((s) => s.name === (payload.name?.trim() || s.name) && s.connected);
+      // safer: find by matching name/avatar among connected slots that were empty in previous state
+      const prevEmpty = (state.lobby?.slots || []).find((s) => !s.connected && !s.name);
+      const assigned = prevEmpty ? next.lobby?.slots?.find((s) => s.id === prevEmpty.id) : slot;
+      if (assigned) {
+        const idx = next.lobby.slots.findIndex((s) => s.id === assigned.id);
+        const playerId = next.players[idx]?.id;
+        if (playerId) bindRoomPlayer(assigned.id, playerId);
+      }
+    }
+    return next;
+  }), [apply, room?.code, bindRoomPlayer]);
   const handleStartElection = useCallback(() => apply((state) => startPresidentElection(state)), [apply]);
-  const handleCastPresidentVote = useCallback((voterId, candidateId) => apply((state) => castPresidentVote(state, voterId, candidateId)), [apply]);
+  const handleCastPresidentVote = useCallback((voterId, candidateId) => apply((state) => {
+    if (room?.code && room?.playerId && voterId !== room.playerId) return state;
+    return castPresidentVote(state, voterId, candidateId);
+  }), [apply, room?.code, room?.playerId]);
   const handleAssignCabinet = useCallback((seatId, playerId) => apply((state) => assignCabinetSeat(state, seatId, playerId)), [apply]);
   const handleConfirmCabinet = useCallback(() => apply((state) => confirmCabinet(state)), [apply]);
   const handleSkipLobby = useCallback(() => apply((state) => {
@@ -220,6 +239,7 @@ export default function App() {
         <LobbyScene
           game={game}
           room={room}
+          localPlayerId={room?.playerId ?? null}
           onUpdateSlot={handleUpdateLobbySlot}
           onJoinLobby={handleJoinLobby}
           onStartElection={handleStartElection}
@@ -233,6 +253,7 @@ export default function App() {
       content = (
         <ParliamentScene
           game={game}
+          localPlayerId={room?.code ? (room.playerId ?? null) : null}
           onBudget={handleBudget}
           onPolicy={handlePolicy}
           onDirective={handleDirective}

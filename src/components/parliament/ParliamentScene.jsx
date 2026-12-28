@@ -357,6 +357,7 @@ function VoteTally({ game, showRemaining = true }) {
 
 export default function ParliamentScene({
   game,
+  localPlayerId = null,
   onBudget,
   onPolicy,
   onDirective,
@@ -391,6 +392,7 @@ export default function ParliamentScene({
   const activePresidentDecision = presidentPending ? getPresidentDecision(game) : null;
   const activeDecision = game.phase === 'parliament_decision' && !presidentPending ? getActiveDecision(game) : null;
   const activeVoter = game.phase === 'parliament_vote' ? getActiveVoter(game) : null;
+  const isMyVoteTurn = !localPlayerId || !activeVoter ? true : activeVoter.player?.id === localPlayerId;
   const activeSeatId = activePresidentDecision?.seatId ?? activeDecision?.seatId ?? activeVoter?.seatId ?? 'president';
 
   const triggerHotkey = (key) => {
@@ -740,7 +742,7 @@ export default function ParliamentScene({
                     <div className="mt-2.5 border-t-2 border-dashed border-ink/20 pt-2">
                       <EffectChips effects={CONFIDENCE_BONUS.effects} baraj={CONFIDENCE_BONUS.baraj} compact />
                     </div>
-                    <button type="button" onClick={() => onVote('confidence')} className="btn-pixel mt-auto w-full !border-[#173a17] !bg-[#3e6b3a] !py-2.5 !text-paper !shadow-[4px_4px_0_#173a17] hover:!bg-[#4a7d45]">
+                    <button type="button" disabled={!isMyVoteTurn} onClick={() => onVote('confidence')} className="btn-pixel mt-auto w-full !border-[#173a17] !bg-[#3e6b3a] !py-2.5 !text-paper !shadow-[4px_4px_0_#173a17] hover:!bg-[#4a7d45] disabled:opacity-50">
                       Güven Oyu Ver <span className="ml-0.5 inline-flex h-4 min-w-4 items-center justify-center border border-paper/50 px-1 font-pixel text-[7px]">A</span>
                     </button>
                     <div className="mt-2 text-center font-crt text-sm leading-none text-ink/50">{activeVoter.player.name} • {activeVoter.weight} oy ağırlığı</div>
@@ -758,7 +760,7 @@ export default function ParliamentScene({
                     <div className="mt-2.5 border-t-2 border-dashed border-ink/20 pt-2">
                       <EffectChips effects={CENSURE_PENALTY.effects} baraj={CENSURE_PENALTY.baraj} compact />
                     </div>
-                    <button type="button" onClick={() => onVote('censure')} className="btn-pixel mt-auto w-full !border-[#4a0f0b] !bg-brick !py-2.5 !text-paper !shadow-[4px_4px_0_#4a0f0b] hover:!bg-[#d13a2b]">
+                    <button type="button" disabled={!isMyVoteTurn} onClick={() => onVote('censure')} className="btn-pixel mt-auto w-full !border-[#4a0f0b] !bg-brick !py-2.5 !text-paper !shadow-[4px_4px_0_#4a0f0b] hover:!bg-[#d13a2b] disabled:opacity-50">
                       Gensoruya Oy Ver <span className="ml-0.5 inline-flex h-4 min-w-4 items-center justify-center border border-paper/50 px-1 font-pixel text-[7px]">B</span>
                     </button>
                     <div className="mt-2 text-center font-crt text-sm leading-none text-ink/50">{activeVoter.player.name} • {activeVoter.weight} oy ağırlığı</div>

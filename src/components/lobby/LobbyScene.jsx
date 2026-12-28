@@ -35,19 +35,20 @@ function SlotCard({ slot, index, canEdit, onChange }) {
   );
 }
 
-export default function LobbyScene({ game, room, onUpdateSlot, onJoinLobby, onStartElection, onCastPresidentVote, onAssignCabinet, onConfirmCabinet, onSkip }) {
+export default function LobbyScene({ game, room, localPlayerId = null, onUpdateSlot, onJoinLobby, onStartElection, onCastPresidentVote, onAssignCabinet, onConfirmCabinet, onSkip }) {
   const [joinName, setJoinName] = useState('');
   const [joinAvatar, setJoinAvatar] = useState(AVATAR_PRESETS[1]);
   const lobby = game.lobby;
   const slots = lobby?.slots || [];
   const isHost = !room || room.role === 'host';
   const phase = game.phase;
+  const roomMode = Boolean(room?.code);
+  const myPlayerId = localPlayerId || (roomMode && room?.role === 'host' ? (game.players?.[0]?.id ?? null) : null);
 
   const filledCount = slots.filter((s) => s.name?.trim()).length;
 
   if (phase === 'president_vote') {
     const pe = game.presidentElection;
-    const myVoter = game.players[0]; // single-device: sequential; for room this is simplified
     const allVotes = pe?.votes || {};
     const votedCount = Object.keys(allVotes).length;
     const total = game.players.length;
@@ -75,13 +76,15 @@ export default function LobbyScene({ game, room, onUpdateSlot, onJoinLobby, onSt
             <div className="mt-4 grid gap-3 md:grid-cols-2">
               {game.players.map((voter) => {
                 const votedFor = allVotes[voter.id];
+                const canVoteThisRow = !roomMode || !myPlayerId ? true : voter.id === myPlayerId;
+                const isMine = myPlayerId && voter.id === myPlayerId;
                 return (
-                  <div key={voter.id} className="border-2 border-ink/25 bg-white/50 p-3">
+                  <div key={voter.id} className={`border-2 p-3 ${isMine ? 'border-teal bg-teal/5' : 'border-ink/25 bg-white/50'}`}>
                     <div className="flex items-center gap-2">
                       <PixelAvatar variant={voter.avatar || 'president'} size={38} />
                       <div>
-                        <div className="font-news text-lg font-bold uppercase leading-none">{voter.name}</div>
-                        <div className="font-crt text-sm text-ink/55">{votedFor ? `Oy verdi: ${game.players.find((p)=>p.id===votedFor)?.name ?? ''}` : 'Oy bekleniyor'}</div>
+                        <div className="font-news text-lg font-bold uppercase leading-none">{voter.name} {isMine ? <span className="text-[11px] font-sans normal-case text-teal">(Sen)</span> : ''}</div>
+                        <div className="font-crt text-sm text-ink/55">{votedFor ? `Oy verdi: ${game.players.find((p)=>p.id===votedFor)?.name ?? ''}` : (canVoteThisRow ? 'Oy bekleniyor' : 'Oyunu kendi cihazından verecek')}</div>
                       </div>
                     </div>
                     <div className="mt-2 flex flex-wrap gap-1.5">
@@ -89,8 +92,9 @@ export default function LobbyScene({ game, room, onUpdateSlot, onJoinLobby, onSt
                         const cand = game.players.find((p) => p.id === candId);
                         if (!cand) return null;
                         const selected = votedFor === candId;
+                        const disabled = Boolean(votedFor) || !canVoteThisRow;
                         return (
-                          <button key={candId} type="button" disabled={Boolean(votedFor)} onClick={() => onCastPresidentVote?.(voter.id, candId)} className={`border-2 px-2 py-1 text-xs font-semibold ${selected ? 'border-ink bg-ink text-gold' : 'border-ink/25 bg-paper hover:bg-white disabled:opacity-60'}`}>
+                          <button key={candId} type="button" disabled={disabled} onClick={() => onCastPresidentVote?.(voter.id, candId)} className={`border-2 px-2 py-1 text-xs font-semibold ${selected ? 'border-ink bg-ink text-gold' : 'border-ink/25 bg-paper hover:bg-white disabled:opacity-60'}`}>
                             {cand.name}
                           </button>
                         );
@@ -109,7 +113,7 @@ export default function LobbyScene({ game, room, onUpdateSlot, onJoinLobby, onSt
                   return <span key={candId} className="border-2 border-ink/20 bg-white px-2 py-1 font-crt text-sm">{cand?.name}: <strong>{counts[candId] || 0}</strong></span>;
                 })}
               </div>
-              {isHost && <p className="mt-3 text-xs text-ink/55">Host notu: Oylar tek cihazda sırayla verilebilir. Hızlı geçmek için bekleme yok.</p>}
+              <p className="mt-3 text-xs text-ink/55">{roomMode ? 'Online oda: herkes sadece kendi adına oy verebilir.' : 'Tek cihaz / pass-and-play: oylar aynı ekrandan sırayla verilebilir.'}</p>
             </div>
           </div>
         </div>
