@@ -13,6 +13,9 @@ export const STARTING_CAPITAL = 5;
 const VOTE_ORDER = SEATS.map((seat) => seat.id);
 
 export const SCENE_BY_PHASE = {
+  lobby: 'lobby',
+  president_vote: 'president_election',
+  cabinet_assign: 'cabinet_assign',
   parliament_budget: 'parliament',
   parliament_directive: 'parliament',
   parliament_president: 'parliament',
@@ -268,6 +271,9 @@ export function normalizeGameState(state) {
   ensureBudgetState(state);
   ensurePolicySettings(state);
   ensurePromises(state);
+  if (state.lobby) normalizeLobby(state);
+  if (state.presidentElection) normalizePresidentElection(state);
+  if (state.cabinetDraft) normalizeCabinetDraft(state);
   if (!Array.isArray(state.history)) state.history = [];
   if (!Array.isArray(state.log)) state.log = [];
   if (!Array.isArray(state.decisions)) state.decisions = [];
@@ -1425,3 +1431,298 @@ export function buildElectionHeadline(state) {
 }
 
 export { MINISTRY_SEATS, SEATS, SEAT_MAP, INDICATOR_KEYS, INDICATORS };
+
+// ---------------------------------------------------------------------------
+// LOBİ / CUMHURBAŞKANI SEÇİMİ / KABİNE ATAMA
+// ---------------------------------------------------------------------------
+
+export const AVATAR_PRESETS = ['president', 'treasury', 'trade', 'interior', 'foreign', 'education', 'anchor_jale', 'anchor_tarik'];
+
+function makeLobbySlot(index, { name = '', avatar = AVATAR_PRESETS[index % AVATAR_PRESETS.length], isHost = false, connected = false } = {}) {
+  return {
+    id: `slot${index + 1}`,
+    name: name || '',
+    avatar: AVATAR_PRESETS.includes(avatar) ? avatar : AVATAR_PRESETS[index % AVATAR_PRESETS.length],
+    isHost,
+    connected,
+  };
+}
+
+function normalizeLobby(state) {
+  if (!state.lobby || typeof state.lobby !== 'object') {
+    state.lobby = { capacity: state.players?.length ?? 6, code: null, hostSlotId: 'slot1', slots: [], started: false };
+  }
+  const capacity = Math.max(3, Math.min(6, Number(state.lobby.capacity ?? state.players?.length ?? 6)));
+  state.lobby.capacity = capacity;
+  const slots = Array.isArray(state.lobby.slots) ? state.lobby.slots : [];
+  state.lobby.slots = Array.from({ length: capacity }, (_, i) => {
+    const existing = slots[i] || slots.find((x) => x?.id === `slot${i + 1}`) || {};
+    return makeLobbySlot(i, { name: existing.name ?? state.players?.[i]?.name ?? '', avatar: existing.avatar ?? AVATAR_PRESETS[i % AVATAR_PRESETS.length], isHost: i === 0, connected: Boolean(existing.connected || existing.name || state.players?.[i]?.name) });
+  });
+  if (!state.lobby.hostSlotId) state.lobby.hostSlotId = 'slot1';
+  return state.lobby;
+}
+
+function normalizeCabinetDraft(state) {
+  if (!state.cabinetDraft || typeof state.cabinetDraft !== 'object') state.cabinetDraft = { assignments: {}, confirmed: false };
+  const assignments = state.cabinetDraft.assignments && typeof state.cabinetDraft.assignments === 'object' ? state.cabinetDraft.assignments : {};
+  state.cabinetDraft.assignments = { treasury: null, trade: null, interior: null, foreign: null, education: null, ...assignments };
+  if (typeof state.cabinetDraft.confirmed !== 'boolean') state.cabinetDraft.confirmed = false;
+  return state.cabinetDraft;
+}
+
+function normalizePresidentElection(state) {
+  if (!state.presidentElection || typeof state.presidentElection !== 'object') return state.presidentElection ?? null;
+  const pe = state.presidentElection;
+  pe.round = pe.round === 2 ? 2 : 1;
+  if (!Array.isArray(pe.candidates)) pe.candidates = [];
+  if (!pe.votes || typeof pe.votes !== 'object') pe.votes = {};
+  if (!Array.isArray(pe.tieCandidates)) pe.tieCandidates = [];
+  if (!Array.isArray(pe.history)) pe.history = [];
+  return pe;
+}
+
+export function createLobbyGame({ countryId = 'tr', playerCount = 6, hostName = 'Oyuncu 1', hostAvatar = 'president', roomCode = null } = {}) {
+  const count = Math.max(3, Math.min(6, Number(playerCount) || 6));
+  const names = Array.from({ length: count }, (_, i) => (i === 0 ? (hostName?.trim() || 'Oyuncu 1') : ''));
+  const state = createGame({ countryId, playerCount: count, playerNames: names.map((n, i) => n || `Oyuncu ${i + 1}`) });
+  state.phase = 'lobby';
+  state.lobby = {
+    capacity: count,
+    code: roomCode ?? null,
+    hostSlotId: 'slot1',
+    started: false,
+    slots: Array.from({ length: count }, (_, i) => makeLobbySlot(i, {
+      name: i === 0 ? (hostName?.trim() || 'Oyuncu 1') : '',
+      avatar: i === 0 ? hostAvatar : AVATAR_PRESETS[i % AVATAR_PRESETS.length],
+      isHost: i === 0,
+      connected: i === 0,
+    })),
+  };
+  // store avatar on player for UI
+  state.players.forEach((p, i) => { p.avatar = state.lobby.slots[i]?.avatar ?? AVATAR_PRESETS[i % AVATAR_PRESETS.length]; });
+  state.presidentElection = null;
+  state.cabinetDraft = { assignments: { treasury: null, trade: null, interior: null, foreign: null, education: null }, confirmed: false };
+  pushLog(state, `Lobi açıldı. ${count} kişilik kabine için oyuncular bekleniyor.`, 'info');
+  return state;
+}
+
+export function updateLobbySlot(state, slotId, patch = {}) {
+  if (state.phase !== 'lobby') fail('Lobi şu anda düzenlenemez.');
+  const next = clone(state);
+  normalizeLobby(next);
+  const slot = next.lobby.slots.find((s) => s.id === slotId);
+  if (!slot) fail('Geçersiz slot.');
+  if (typeof patch.name === 'string') slot.name = patch.name.slice(0, 24);
+  if (typeof patch.avatar === 'string' && AVATAR_PRESETS.includes(patch.avatar)) slot.avatar = patch.avatar;
+  if (typeof patch.connected === 'boolean') slot.connected = patch.connected;
+  // sync into players
+  const idx = next.lobby.slots.findIndex((s) => s.id === slotId);
+  if (idx >= 0 && next.players[idx]) {
+    next.players[idx].name = slot.name.trim() || `Oyuncu ${idx + 1}`;
+    next.players[idx].avatar = slot.avatar;
+  }
+  return next;
+}
+
+export function joinLobby(state, { name, avatar } = {}) {
+  if (state.phase !== 'lobby') fail('Lobiye şu anda katılım kapalı.');
+  const next = clone(state);
+  normalizeLobby(next);
+  const slot = next.lobby.slots.find((s) => !s.connected && !s.name);
+  if (!slot) fail('Lobide boş slot yok.');
+  slot.name = (name || '').trim().slice(0, 24) || `Oyuncu ${next.lobby.slots.indexOf(slot) + 1}`;
+  slot.avatar = AVATAR_PRESETS.includes(avatar) ? avatar : slot.avatar;
+  slot.connected = true;
+  const idx = next.lobby.slots.findIndex((s) => s.id === slot.id);
+  if (idx >= 0 && next.players[idx]) {
+    next.players[idx].name = slot.name;
+    next.players[idx].avatar = slot.avatar;
+  }
+  pushLog(next, `${slot.name} lobiye katıldı.`, 'info');
+  return next;
+}
+
+export function canStartLobby(state) {
+  normalizeLobby(state);
+  return state.lobby.slots.every((s) => (s.name || '').trim().length > 0);
+}
+
+export function startPresidentElection(state) {
+  if (state.phase !== 'lobby') fail('Cumhurbaşkanı seçimi şu anda başlatılamaz.');
+  const next = clone(state);
+  normalizeLobby(next);
+  // ensure all names
+  next.lobby.slots.forEach((slot, idx) => {
+    slot.name = slot.name?.trim() || `Oyuncu ${idx + 1}`;
+    slot.connected = true;
+    if (next.players[idx]) {
+      next.players[idx].name = slot.name;
+      next.players[idx].avatar = slot.avatar;
+    }
+  });
+  next.phase = 'president_vote';
+  next.presidentElection = {
+    round: 1,
+    candidates: next.players.map((p) => p.id),
+    votes: {},
+    tieCandidates: [],
+    winnerId: null,
+    history: [],
+    resolved: false,
+  };
+  next.cabinetDraft = { assignments: { treasury: null, trade: null, interior: null, foreign: null, education: null }, confirmed: false };
+  pushLog(next, 'Lobi tamamlandı. Cumhurbaşkanı seçimi başladı (1. tur).', 'info');
+  return next;
+}
+
+function tallyPresidentVotes(state) {
+  const pe = state.presidentElection;
+  const counts = {};
+  for (const pid of pe.candidates) counts[pid] = 0;
+  for (const voterId of Object.keys(pe.votes || {})) {
+    const target = pe.votes[voterId];
+    if (counts[target] !== undefined) counts[target] += 1;
+  }
+  return counts;
+}
+
+export function castPresidentVote(state, voterId, candidateId) {
+  if (state.phase !== 'president_vote') fail('Cumhurbaşkanı oylaması aktif değil.');
+  const next = clone(state);
+  normalizePresidentElection(next);
+  const pe = next.presidentElection;
+  if (!pe || pe.resolved) fail('Oylama kapalı.');
+  if (!next.players.some((p) => p.id === voterId)) fail('Geçersiz seçmen.');
+  if (!pe.candidates.includes(candidateId)) fail('Geçersiz aday.');
+  pe.votes[voterId] = candidateId;
+
+  const allVoted = next.players.every((p) => pe.votes[p.id]);
+  if (!allVoted) {
+    pushLog(next, `${getPlayer(next, voterId)?.name ?? voterId} oyunu verdi.`, 'info');
+    return next;
+  }
+
+  const counts = tallyPresidentVotes(next);
+  const max = Math.max(...Object.values(counts));
+  const top = pe.candidates.filter((id) => counts[id] === max);
+  pe.history.push({ round: pe.round, counts: { ...counts }, top: [...top] });
+
+  if (top.length === 1) {
+    pe.winnerId = top[0];
+    pe.resolved = true;
+    pe.tieCandidates = [];
+    const winner = getPlayer(next, pe.winnerId);
+    // move winner to president seat by swapping seat assignments
+    applyPresidentWinner(next, pe.winnerId);
+    next.phase = 'cabinet_assign';
+    pushLog(next, `${winner?.name ?? 'Aday'} Cumhurbaşkanı seçildi (${pe.round}. tur).`, 'good');
+    return next;
+  }
+
+  if (pe.round === 1) {
+    pe.round = 2;
+    pe.candidates = top;
+    pe.tieCandidates = [...top];
+    pe.votes = {};
+    pushLog(next, `1. turda eşitlik çıktı. 2. tur oylama başladı.`, 'warn');
+    return next;
+  }
+
+  // round 2 tie -> random among tied
+  const pick = top[Math.floor(Math.random() * top.length)];
+  pe.winnerId = pick;
+  pe.resolved = true;
+  pe.tieCandidates = [...top];
+  pe.randomTiebreak = true;
+  const winner = getPlayer(next, pick);
+  applyPresidentWinner(next, pick);
+  next.phase = 'cabinet_assign';
+  pushLog(next, `2. turda eşitlik bozulmadı; kura ile ${winner?.name ?? 'aday'} Cumhurbaşkanı seçildi.`, 'warn');
+  return next;
+}
+
+function applyPresidentWinner(state, winnerPlayerId) {
+  // make winner own president seat; keep other seats distributed sensibly
+  const winner = getPlayer(state, winnerPlayerId);
+  if (!winner) return;
+  const oldPresidentId = state.seats.president;
+  if (oldPresidentId === winnerPlayerId) return;
+  // swap: give winner president, give old president winner's primary non-president seat if any
+  const winnerSeats = [...(winner.seatIds || [])];
+  const presidentSeatOwner = getPlayer(state, oldPresidentId);
+  // remove president from old owner, remove winner's first seat from winner
+  if (presidentSeatOwner) presidentSeatOwner.seatIds = presidentSeatOwner.seatIds.filter((s) => s !== 'president');
+  winner.seatIds = winner.seatIds.filter((s) => s !== 'president');
+  // take one seat from winner to give to old president (prefer primarySeatId)
+  const swapSeat = winnerSeats.find((s) => s !== 'president') ?? 'treasury';
+  winner.seatIds = winner.seatIds.filter((s) => s !== swapSeat);
+  winner.seatIds.unshift('president');
+  winner.primarySeatId = 'president';
+  if (presidentSeatOwner) {
+    presidentSeatOwner.seatIds.push(swapSeat);
+    if (presidentSeatOwner.primarySeatId === 'president') presidentSeatOwner.primarySeatId = swapSeat;
+  }
+  // rebuild seats map
+  for (const seatId of Object.keys(state.seats)) {
+    const owner = state.players.find((p) => p.seatIds.includes(seatId));
+    if (owner) state.seats[seatId] = owner.id;
+  }
+}
+
+export function assignCabinetSeat(state, seatId, playerId) {
+  if (state.phase !== 'cabinet_assign') fail('Kabine ataması şu anda yapılamaz.');
+  const allowed = ['treasury', 'trade', 'interior', 'foreign', 'education'];
+  if (!allowed.includes(seatId)) fail('Geçersiz bakanlık.');
+  if (!state.players.some((p) => p.id === playerId)) fail('Geçersiz oyuncu.');
+  const next = clone(state);
+  normalizeCabinetDraft(next);
+  next.cabinetDraft.assignments[seatId] = playerId;
+  return next;
+}
+
+export function confirmCabinet(state) {
+  if (state.phase !== 'cabinet_assign') fail('Kabine onayı şu anda yapılamaz.');
+  const next = clone(state);
+  normalizeCabinetDraft(next);
+  const assignments = next.cabinetDraft.assignments;
+  const missing = ['treasury','trade','interior','foreign','education'].filter((s) => !assignments[s]);
+  if (missing.length > 0) fail('Tüm bakanlıklar atanmalı.');
+  // Apply assignments (multi-ministry allowed)
+  const presidentId = next.seats.president;
+  next.players.forEach((p) => {
+    if (p.id === presidentId) {
+      p.seatIds = ['president'];
+      p.primarySeatId = 'president';
+    } else {
+      p.seatIds = [];
+      p.primarySeatId = p.primarySeatId || 'treasury';
+    }
+  });
+  for (const seatId of ['treasury','trade','interior','foreign','education']) {
+    const pid = assignments[seatId];
+    const p = getPlayer(next, pid);
+    if (p) {
+      if (!p.seatIds.includes(seatId)) p.seatIds.push(seatId);
+      if (p.primarySeatId === 'president' && p.id !== presidentId) p.primarySeatId = seatId;
+      if (p.id !== presidentId && (!p.primarySeatId || p.primarySeatId === 'president')) p.primarySeatId = seatId;
+    }
+    next.seats[seatId] = pid;
+  }
+  // ensure president
+  next.seats.president = presidentId;
+  const pres = getPlayer(next, presidentId);
+  if (pres) { pres.primarySeatId = 'president'; if (!pres.seatIds.includes('president')) pres.seatIds.unshift('president'); }
+  // players with no seat get no primary? keep them but assign nothing (they can still be in list); better give them a placeholder: none
+  next.players.forEach((p) => { if (p.seatIds.length === 0) p.primarySeatId = null; });
+
+  next.cabinetDraft.confirmed = true;
+  next.phase = 'parliament_budget';
+  pushLog(next, 'Kabine ataması onaylandı. Yıl başı bütçe pazarlığı başlayabilir.', 'good');
+  return next;
+}
+
+export function getLobbySlots(state) {
+  normalizeLobby(state);
+  return state.lobby.slots;
+}

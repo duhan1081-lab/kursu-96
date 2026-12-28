@@ -63,7 +63,10 @@ function HeroBroadcast() {
   );
 }
 
-export default function SetupScreen({ onStart, initialSetup, onOpenHelp, room, onHostRoom, onJoinRoom, onLeaveRoom }) {
+const AVATAR_PRESETS = ['president','treasury','trade','interior','foreign','education','anchor_jale','anchor_tarik'];
+const AVATAR_LABELS = { president:'Lider', treasury:'Hazine', trade:'Ticaret', interior:'İçişleri', foreign:'Dışişleri', education:'Eğitim', anchor_jale:'Spiker Jale', anchor_tarik:'Spiker Tarık' };
+
+export default function SetupScreen({ onStart, onStartLobby, initialSetup, onOpenHelp, room, onHostRoom, onJoinRoom, onLeaveRoom }) {
   const [countryId, setCountryId] = useState(initialSetup?.countryId ?? 'tr');
   const [playerCount, setPlayerCount] = useState(initialSetup?.playerCount ?? 6);
   const [names, setNames] = useState(() => {
@@ -73,6 +76,7 @@ export default function SetupScreen({ onStart, initialSetup, onOpenHelp, room, o
     });
     return base;
   });
+  const [avatars, setAvatars] = useState(() => Array.from({ length: 6 }, (_, i) => AVATAR_PRESETS[i % AVATAR_PRESETS.length]));
 
   const country = COUNTRY_MAP[countryId] ?? COUNTRIES[0];
   const effective = useMemo(() => getCountryStart(countryId), [countryId]);
@@ -96,13 +100,22 @@ export default function SetupScreen({ onStart, initialSetup, onOpenHelp, room, o
   const handleNameChange = (index, value) => {
     setNames((prev) => prev.map((name, i) => (i === index ? value : name)));
   };
+  const handleAvatarChange = (index, value) => {
+    setAvatars((prev) => prev.map((a, i) => (i === index ? value : a)));
+  };
 
   const handleStart = () => {
-    onStart({
+    const payload = {
       countryId,
       playerCount,
       playerNames: names.slice(0, playerCount).map((name, index) => name.trim() || DEFAULT_NAMES[index]),
-    });
+      playerAvatars: avatars.slice(0, playerCount),
+      hostName: (names[0] || '').trim() || DEFAULT_NAMES[0],
+      hostAvatar: avatars[0],
+      roomCode: room?.code ?? null,
+    };
+    if (onStartLobby) onStartLobby(payload);
+    else onStart(payload);
   };
 
   return (
@@ -313,12 +326,18 @@ export default function SetupScreen({ onStart, initialSetup, onOpenHelp, room, o
                 const primary = SEAT_MAP[seatIds[0]];
                 return (
                   <div key={index} className="flex items-center gap-2 border-2 border-ink/20 bg-white/45 p-1.5">
-                    <PixelAvatar variant={primary.avatar} size={38} title={`${primary.short} avatarı`} />
+                    <PixelAvatar variant={avatars[index] || primary.avatar} size={38} title={`${primary.short} avatarı`} />
                     <div className="hidden min-w-0 flex-1 sm:block">
                       <div className="font-pixel text-[7px] uppercase tracking-wider text-ink/50">Oyuncu {index + 1}</div>
                       <div className="truncate font-news text-base font-bold uppercase leading-none text-ink">{describeSeatList(seatIds)}</div>
                     </div>
-                    <label className="min-w-0 flex-1 sm:max-w-[44%]">
+                    <label className="min-w-0 w-28 sm:w-32">
+                      <span className="sr-only">Oyuncu {index + 1} avatarı</span>
+                      <select value={avatars[index]} onChange={(e) => handleAvatarChange(index, e.target.value)} className="w-full border-2 border-ink/20 bg-paper px-1 py-1.5 text-xs font-semibold text-ink">
+                        {AVATAR_PRESETS.map((a) => <option key={a} value={a}>{AVATAR_LABELS[a] || a}</option>)}
+                      </select>
+                    </label>
+                    <label className="min-w-0 flex-1 sm:max-w-[40%]">
                       <span className="sr-only">Oyuncu {index + 1} adı</span>
                       <input
                         type="text"

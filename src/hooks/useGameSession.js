@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { createGame, getScene, normalizeGameState } from '../game/engine';
+import { createGame, createLobbyGame, getScene, normalizeGameState } from '../game/engine';
 import { createRoom as createRoomMeta, joinRoom as joinRoomMeta, leaveRoom as leaveRoomMeta, loadRoomMeta, pullRoomState, pushRoomState, subscribeRoom } from '../services/room';
 
 const GAME_KEY = 'kursu96:game:v1';
@@ -135,6 +135,33 @@ export default function useGameSession() {
     setError('');
   }, [commit, savedSetup]);
 
+  const startLobbyGame = useCallback((setup) => {
+    const cleanSetup = {
+      countryId: setup.countryId,
+      playerCount: Number(setup.playerCount),
+      hostName: setup.hostName || (setup.playerNames?.[0] ?? 'Oyuncu 1'),
+      hostAvatar: setup.hostAvatar || 'president',
+      roomCode: setup.roomCode ?? room?.code ?? null,
+      playerNames: [...(setup.playerNames || [])],
+    };
+    try { window.localStorage.setItem(SETUP_KEY, JSON.stringify({ countryId: cleanSetup.countryId, playerCount: cleanSetup.playerCount, playerNames: cleanSetup.playerNames })); } catch {}
+    setSavedSetup({ countryId: cleanSetup.countryId, playerCount: cleanSetup.playerCount, playerNames: cleanSetup.playerNames });
+    const next = createLobbyGame(cleanSetup);
+    // if single-device setup provided all names, prefill slots
+    if (Array.isArray(setup.playerNames)) {
+      next.lobby.slots.forEach((slot, i) => {
+        const name = setup.playerNames[i];
+        const avatar = setup.playerAvatars?.[i];
+        if (name) slot.name = name;
+        if (avatar) slot.avatar = avatar;
+        slot.connected = Boolean(slot.name);
+        if (next.players[i]) { next.players[i].name = slot.name || next.players[i].name; next.players[i].avatar = slot.avatar; }
+      });
+    }
+    commit(next);
+    setError('');
+  }, [commit, room?.code]);
+
   const clearError = useCallback(() => setError(''), []);
 
   const hostRoom = useCallback(async () => {
@@ -159,7 +186,7 @@ export default function useGameSession() {
   }, []);
 
   return useMemo(
-    () => ({ game, apply, startGame, quitToSetup, restartSameSetup, savedSetup, error, clearError, room, hostRoom, joinRoom, leaveRoom }),
-    [game, apply, startGame, quitToSetup, restartSameSetup, savedSetup, error, clearError, room, hostRoom, joinRoom, leaveRoom],
+    () => ({ game, apply, startGame, startLobbyGame, quitToSetup, restartSameSetup, savedSetup, error, clearError, room, hostRoom, joinRoom, leaveRoom }),
+    [game, apply, startGame, startLobbyGame, quitToSetup, restartSameSetup, savedSetup, error, clearError, room, hostRoom, joinRoom, leaveRoom],
   );
 }

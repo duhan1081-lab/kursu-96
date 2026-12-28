@@ -16,9 +16,16 @@ import {
   resolveBudget,
   resolveVeto,
   setPolicySetting,
+  updateLobbySlot,
+  joinLobby,
+  startPresidentElection,
+  castPresidentVote,
+  assignCabinetSeat,
+  confirmCabinet,
 } from './game/engine';
 import useGameSession from './hooks/useGameSession';
 import SetupScreen from './components/setup/SetupScreen';
+import LobbyScene from './components/lobby/LobbyScene';
 import ParliamentScene from './components/parliament/ParliamentScene';
 import InterviewScene from './components/interview/InterviewScene';
 import NewspaperScene from './components/newspaper/NewspaperScene';
@@ -84,7 +91,7 @@ function ErrorToast({ message, onClose }) {
 }
 
 export default function App() {
-  const { game, apply, startGame, quitToSetup, restartSameSetup, savedSetup, error, clearError, room, hostRoom, joinRoom, leaveRoom } = useGameSession();
+  const { game, apply, startGame, startLobbyGame, quitToSetup, restartSameSetup, savedSetup, error, clearError, room, hostRoom, joinRoom, leaveRoom } = useGameSession();
   const [helpOpen, setHelpOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
@@ -169,6 +176,18 @@ export default function App() {
   const handleBudget = useCallback((payload) => apply((state) => resolveBudget(state, payload)), [apply]);
   const handlePolicy = useCallback((seatId, optionId) => apply((state) => setPolicySetting(state, seatId, optionId)), [apply]);
   const handleDirective = useCallback((directiveId) => apply((state) => chooseDirective(state, directiveId)), [apply]);
+  const handleUpdateLobbySlot = useCallback((slotId, patch) => apply((state) => updateLobbySlot(state, slotId, patch)), [apply]);
+  const handleJoinLobby = useCallback((payload) => apply((state) => joinLobby(state, payload)), [apply]);
+  const handleStartElection = useCallback(() => apply((state) => startPresidentElection(state)), [apply]);
+  const handleCastPresidentVote = useCallback((voterId, candidateId) => apply((state) => castPresidentVote(state, voterId, candidateId)), [apply]);
+  const handleAssignCabinet = useCallback((seatId, playerId) => apply((state) => assignCabinetSeat(state, seatId, playerId)), [apply]);
+  const handleConfirmCabinet = useCallback(() => apply((state) => confirmCabinet(state)), [apply]);
+  const handleSkipLobby = useCallback(() => apply((state) => {
+    if (state.phase === 'lobby') return startPresidentElection(state);
+    if (state.phase === 'president_vote') return state; // no-op
+    if (state.phase === 'cabinet_assign') return state;
+    return state;
+  }), [apply]);
   const handlePresidentDecision = useCallback((optionId) => apply((state) => choosePresidentDecision(state, optionId)), [apply]);
   const handleDecision = useCallback((optionId) => apply((state) => chooseDecision(state, optionId)), [apply]);
   const handleVote = useCallback((ballot) => apply((state) => castVote(state, ballot)), [apply]);
@@ -185,7 +204,7 @@ export default function App() {
   let scene = 'setup';
 
   if (!game) {
-    content = <SetupScreen onStart={handleStart} initialSetup={savedSetup} onOpenHelp={() => setHelpOpen(true)} room={room} onHostRoom={hostRoom} onJoinRoom={joinRoom} onLeaveRoom={leaveRoom} />;
+    content = <SetupScreen onStart={handleStart} onStartLobby={startLobbyGame} initialSetup={savedSetup} onOpenHelp={() => setHelpOpen(true)} room={room} onHostRoom={hostRoom} onJoinRoom={joinRoom} onLeaveRoom={leaveRoom} />;
   } else {
     scene = getScene(game.phase);
     const missingData =
@@ -196,6 +215,20 @@ export default function App() {
 
     if (missingData) {
       content = <FallbackScene onQuit={handleQuitToSetup} />;
+    } else if (scene === 'lobby' || scene === 'president_election' || scene === 'cabinet_assign') {
+      content = (
+        <LobbyScene
+          game={game}
+          room={room}
+          onUpdateSlot={handleUpdateLobbySlot}
+          onJoinLobby={handleJoinLobby}
+          onStartElection={handleStartElection}
+          onCastPresidentVote={handleCastPresidentVote}
+          onAssignCabinet={handleAssignCabinet}
+          onConfirmCabinet={handleConfirmCabinet}
+          onSkip={handleSkipLobby}
+        />
+      );
     } else if (scene === 'parliament') {
       content = (
         <ParliamentScene

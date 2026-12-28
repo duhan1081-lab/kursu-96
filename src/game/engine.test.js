@@ -21,6 +21,13 @@ import {
   resolveBudget,
   setPolicySetting,
   computePolicyYearEffects,
+  createLobbyGame,
+  updateLobbySlot,
+  joinLobby,
+  startPresidentElection,
+  castPresidentVote,
+  assignCabinetSeat,
+  confirmCabinet,
   createGame,
   getActiveDecision,
   getPresidentDecision,
@@ -1109,5 +1116,75 @@ describe('Bütçe pazarlığı ve politikalar', () => {
     expect(n.policySettings).toBeTruthy();
     expect(Array.isArray(n.promises)).toBe(true);
     expect(n.budget.allocations.treasury.level).toBe('normal');
+  });
+});
+
+
+describe('Lobi / Cumhurbaşkanı seçimi / Kabine atama', () => {
+  it('lobi oluşturur, slot günceller ve seçim başlatır', () => {
+    let state = createLobbyGame({ countryId: 'de', playerCount: 4, hostName: 'Host', hostAvatar: 'president', roomCode: '123456' });
+    expect(state.phase).toBe('lobby');
+    expect(state.lobby.capacity).toBe(4);
+    expect(state.lobby.code).toBe('123456');
+    expect(state.lobby.slots[0].name).toBe('Host');
+    state = updateLobbySlot(state, 'slot2', { name: 'P2', avatar: 'treasury' });
+    state = updateLobbySlot(state, 'slot3', { name: 'P3', avatar: 'trade' });
+    state = updateLobbySlot(state, 'slot4', { name: 'P4', avatar: 'interior' });
+    state = startPresidentElection(state);
+    expect(state.phase).toBe('president_vote');
+    expect(state.presidentElection.round).toBe(1);
+  });
+
+  it('cumhurbaşkanı seçimi 2 tur ve eşitlikte rastgele kırar', () => {
+    let state = createLobbyGame({ countryId: 'de', playerCount: 4, hostName: 'A', hostAvatar: 'president' });
+    state = updateLobbySlot(state, 'slot2', { name: 'B', avatar: 'treasury' });
+    state = updateLobbySlot(state, 'slot3', { name: 'C', avatar: 'trade' });
+    state = updateLobbySlot(state, 'slot4', { name: 'D', avatar: 'interior' });
+    state = startPresidentElection(state);
+    const ids = state.players.map((p) => p.id);
+    // round 1 tie: 2 votes for A, 2 votes for B
+    state = castPresidentVote(state, ids[0], ids[0]);
+    state = castPresidentVote(state, ids[1], ids[0]);
+    state = castPresidentVote(state, ids[2], ids[1]);
+    state = castPresidentVote(state, ids[3], ids[1]);
+    expect(state.phase).toBe('president_vote');
+    expect(state.presidentElection.round).toBe(2);
+    expect(state.presidentElection.candidates.sort()).toEqual([ids[0], ids[1]].sort());
+
+    // round 2 tie again -> random among tied
+    state = castPresidentVote(state, ids[0], ids[0]);
+    state = castPresidentVote(state, ids[1], ids[0]);
+    state = castPresidentVote(state, ids[2], ids[1]);
+    state = castPresidentVote(state, ids[3], ids[1]);
+    expect(state.phase).toBe('cabinet_assign');
+    expect([ids[0], ids[1]]).toContain(state.presidentElection.winnerId);
+    expect(state.presidentElection.randomTiebreak).toBe(true);
+    expect(state.seats.president).toBe(state.presidentElection.winnerId);
+  });
+
+  it('kabine ataması çoklu bakanlığa izin verir ve oyuna geçer', () => {
+    let state = createLobbyGame({ countryId: 'de', playerCount: 3, hostName: 'A', hostAvatar: 'president' });
+    state = updateLobbySlot(state, 'slot2', { name: 'B', avatar: 'treasury' });
+    state = updateLobbySlot(state, 'slot3', { name: 'C', avatar: 'trade' });
+    state = startPresidentElection(state);
+    const [a,b,c] = state.players.map((p) => p.id);
+    state = castPresidentVote(state, a, a);
+    state = castPresidentVote(state, b, a);
+    state = castPresidentVote(state, c, a);
+    expect(state.phase).toBe('cabinet_assign');
+    // assign multiple ministries to same player
+    state = assignCabinetSeat(state, 'treasury', b);
+    state = assignCabinetSeat(state, 'trade', b);
+    state = assignCabinetSeat(state, 'interior', c);
+    state = assignCabinetSeat(state, 'foreign', c);
+    state = assignCabinetSeat(state, 'education', b);
+    state = confirmCabinet(state);
+    expect(state.phase).toBe('parliament_budget');
+    const bPlayer = state.players.find((p) => p.id === b);
+    expect(bPlayer.seatIds).toContain('treasury');
+    expect(bPlayer.seatIds).toContain('trade');
+    expect(bPlayer.seatIds).toContain('education');
+    expect(state.seats.treasury).toBe(b);
+    expect(state.seats.trade).toBe(b);
   });
 });

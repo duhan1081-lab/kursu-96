@@ -6,6 +6,9 @@ import Flag from './Flag';
 import { PowerMeter } from './PowerMeter';
 
 const PHASE_LABELS = {
+  lobby: 'Lobi',
+  president_vote: 'Cumhurbaşkanı Seçimi',
+  cabinet_assign: 'Kabine Ataması',
   parliament_budget: 'Bütçe Pazarlığı',
   parliament_directive: 'Cumhurbaşkanı Direktifi',
   parliament_decision: 'Bakanlık Kararı',
@@ -23,6 +26,9 @@ const PHASE_LABELS = {
 };
 
 const SCENE_TINT = {
+  lobby: 'bg-teal',
+  president_election: 'bg-plum',
+  cabinet_assign: 'bg-[#5e4a2c]',
   parliament: 'bg-brick',
   interview: 'bg-[#1d3a5c]',
   newspaper: 'bg-[#5e4a2c]',
