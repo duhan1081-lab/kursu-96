@@ -682,7 +682,7 @@ export default function ParliamentScene({
   const effectivePlayer = effectiveActorId ? seatPlayers.find((player) => player.id === effectiveActorId) ?? null : null;
   const mySeatIdSet = new Set(effectivePlayer?.seatIds ?? []);
   const speaker = getSpeakerInfo(game, viewActorId);
-  const directiveOptions = useMemo(() => getDirectiveChoices(game.year), [game.year]);
+  const directiveOptions = useMemo(() => getDirectiveChoices(game.year, { shuffleSeed: game.shuffleSeed }), [game.year, game.shuffleSeed]);
   const [budgetDraft, setBudgetDraft] = useState(() => {
     const base = {};
     for (const seatId of ['treasury','trade','interior','foreign','education']) {

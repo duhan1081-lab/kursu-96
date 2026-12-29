@@ -387,6 +387,24 @@ export const INTERVIEW_CARDS = [
 
 export const INTERVIEW_MAP = Object.fromEntries(INTERVIEW_CARDS.map((card) => [card.id, card]));
 
-export function getInterviewForYear(year) {
+export function createInterviewOrder(seed = 1) {
+  // deterministic Fisher-Yates using inline LCG to avoid cross-module import
+  const str = String(seed ?? '');
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i += 1) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); }
+  let t = (h >>> 0) || 1;
+  const rng = () => { t += 0x6d2b79f5; let x = Math.imul(t ^ (t >>> 15), t | 1); x ^= x + Math.imul(x ^ (x >>> 7), x | 61); return ((x ^ (x >>> 14)) >>> 0) / 4294967296; };
+  const arr = INTERVIEW_CARDS.map((c) => c.id);
+  for (let i = arr.length - 1; i > 0; i -= 1) { const j = Math.floor(rng() * (i + 1)); [arr[i], arr[j]] = [arr[j], arr[i]]; }
+  return arr;
+}
+
+export function getInterviewForYear(year, context = {}) {
+  const order = Array.isArray(context.order) ? context.order : (context.shuffleSeed !== undefined && context.shuffleSeed !== null ? createInterviewOrder(context.shuffleSeed) : null);
+  if (order && order.length > 0) {
+    const idx = (Math.max(1, year) - 1) % order.length;
+    const id = order[idx];
+    return INTERVIEW_MAP[id] ?? INTERVIEW_CARDS[(year - 1) % INTERVIEW_CARDS.length];
+  }
   return INTERVIEW_CARDS.find((card) => card.year === year) ?? INTERVIEW_CARDS[(year - 1) % INTERVIEW_CARDS.length];
 }

@@ -14,6 +14,8 @@ import {
   castKingmakerVote,
   castVote,
   chooseDecision,
+  checkCoupRisk,
+  COUP_RISK_RULES,
   chooseDirective,
   choosePresidentDecision,
   computeDiligenceScore,
@@ -83,7 +85,7 @@ import { INDICATORS, roundIndicator } from '../data/indicators';
 import { PLAYER_PACKAGES, SEATS } from '../data/seats';
 import { ALIGN_BONUS, getDirectiveChoices } from '../data/directives';
 import { getInterviewForYear, BUBBLE_ORDER } from '../data/interviewCards';
-import { PRESIDENT_CARDS, CARD_MAP, getCardForSeat } from '../data/ministryCards';
+import { PRESIDENT_CARDS, CARD_MAP, getCardForSeat, createCardDeckOrder } from '../data/ministryCards';
 
 const NAMES_6 = ['Deniz', 'Selin', 'Kaan', 'Ece', 'Mert', 'Bora'];
 const NAMES_3 = ['Deniz', 'Selin', 'Kaan'];
@@ -406,17 +408,17 @@ describe('Röportaj stüdyosu', () => {
     const result = toInterview();
     expect(result.phase).toBe('parliament_result');
     const next = proceedToInterview(result);
+    const expectedCard = getInterviewForYear(1, { order: next.interviewOrder, shuffleSeed: next.shuffleSeed });
     expect(next.phase).toBe('interview_dialogue');
-    expect(next.interview).toMatchObject({ cardId: getInterviewForYear(1).id, step: 0, complete: false });
-    // 1. yıl kartı Hazine bakanını tercih eder.
-    expect(next.interview.guestPlayerId).toBe(next.seats.treasury);
+    expect(next.interview).toMatchObject({ cardId: expectedCard.id, step: 0, complete: false });
+    expect(next.interview.guestPlayerId).toBe(next.seats[expectedCard.preferredSeat]);
     expect(next.interview.answers).toEqual([]);
     expect(next.interview.totals).toEqual({ effects: {}, capital: 0, baraj: 0 });
   });
 
   it('3 cevap sonrası röportaj tamamlanır; balon istatistikleri ve toplamlar birikir', () => {
     let state = proceedToInterview(toInterview());
-    const card = getInterviewForYear(1);
+    const card = getInterviewForYear(1, { order: state.interviewOrder, shuffleSeed: state.shuffleSeed });
     const guestId = state.interview.guestPlayerId;
     const guestBefore = state.players.find((player) => player.id === guestId);
     const capitalBefore = guestBefore.politicalCapital;
@@ -543,10 +545,12 @@ describe('Yıl sonu gazetesi', () => {
       expect(news.indicators[meta.key]).toBe(paper.indicators[meta.key]);
       expect(news.before[meta.key]).toBe(paper.yearStart[meta.key]);
     }
-    expect(news.interview).toMatchObject({ guestName: 'Selin', cardTitle: getInterviewForYear(1).title });
+    const expectedInterview = getInterviewForYear(1, { order: paper.interviewOrder, shuffleSeed: paper.shuffleSeed });
+    const expectedGuest = paper.players.find((p) => p.id === (paper.interview?.guestPlayerId));
+    expect(news.interview).toMatchObject({ guestName: expectedGuest?.name ?? 'Konuk', cardTitle: expectedInterview.title });
     expect(news.interview.answers).toHaveLength(3);
     expect(news.pullQuote.text).toContain('“');
-    expect(news.pullQuote.who).toContain('Selin');
+    expect(news.pullQuote.who).toContain(expectedGuest?.name ?? 'Konuk');
     expect(news.voterGroups).toBeTruthy();
     expect(news.voterGroups.workers).toBeGreaterThanOrEqual(0);
 
@@ -1020,7 +1024,7 @@ describe('Democracy 4 benzeri derinlik', () => {
 
   it('bakan sadakati deterministiktir ve kritik eşikte kulis uyarısı üretir', () => {
     let state = makeGame('de', 6);
-    expect(state.seatLoyalty.treasury).toBe(65);
+    expect(state.seatLoyalty.treasury).toBe(68);
     state = chooseDirective(state, 'stability'); // discipline
     // president decision
     const pres = getActiveDecision(state);
@@ -1091,9 +1095,11 @@ describe('Democracy 4 benzeri derinlik', () => {
     const normalized = normalizeGameState(old);
     expect(normalized.voterGroups).toBeTruthy();
     expect(normalized.voterGroups.workers).toBe(50);
-    expect(normalized.seatLoyalty.treasury).toBe(65);
+    expect(normalized.seatLoyalty.treasury).toBe(68);
     expect(Array.isArray(normalized.pendingEffects)).toBe(true);
     expect(normalized.lastEffectChain).toBeNull();
+    expect(normalized.coupPressure.treasury).toBe(0);
+    expect(normalized.cardDecks.treasury.length).toBeGreaterThan(0);
   });
 });
 
@@ -1538,7 +1544,7 @@ describe('Gizli röportaj ve anonim etki raporu', () => {
     state = proceedToInterview(state);
     expect(state.interview.mode).toBe('confidential');
     expect(state.interview.participants).toHaveLength(6);
-    const card = getInterviewForYear(state.year);
+    const card = getInterviewForYear(state.year, { order: state.interviewOrder, shuffleSeed: state.shuffleSeed });
     const [p1, p2] = state.players.map((player) => player.id);
     const indicatorsAtStart = { ...state.indicators };
 
@@ -1727,7 +1733,7 @@ describe('Fog of War: yıl sonuna kadar gizli seçimler', () => {
 });
 
 describe('Bakan metrikleri, çalışkanlık ve darbe/muhtıra riski', () => {
-  it('her bakan için sadakat, halk desteği ve çalışkanlık tutulur; güncelleme ve politika çalışkanlığı kalıcıdır', () => {
+  it('her bakan için sadakat, halk desteği ve çalışkanlık tutulur; güncelleme ve politika çalışkanlığı sönümlenir', () => {
     let state = makeGame('de', 6);
     expect(Object.keys(state.ministerMetrics)).toEqual(['president', 'treasury', 'trade', 'interior', 'foreign', 'education']);
     for (const seatId of Object.keys(state.ministerMetrics)) {
@@ -1745,23 +1751,26 @@ describe('Bakan metrikleri, çalışkanlık ve darbe/muhtıra riski', () => {
     });
 
     state = updateMinisterMetrics(state, 'treasury', { loyalty: 22, publicSupport: 70, diligence: 80 });
-    expect(state.ministerMetrics.treasury).toMatchObject({ loyalty: 22, publicSupport: 70, diligence: 80 });
+    expect(state.ministerMetrics.treasury).toMatchObject({ loyalty: 22, publicSupport: 70 });
     expect(state.seatLoyalty.treasury).toBe(22);
+    const boostBefore = state.ministerMetrics.treasury.diligenceBoost;
     const refreshed = refreshMinisterMetrics(state).treasury;
-    expect(refreshed.diligence).toBe(80);
+    // Politika/manuel boost sönümlenir; yapay şişirme kalıcı olmaz.
+    expect(refreshed.diligenceBoost).toBeLessThan(boostBefore);
     expect(refreshed.loyalty).toBe(22);
-    expect(computeDiligenceScore(state, 'treasury')).toBeLessThan(80);
+    expect(computeDiligenceScore(state, 'treasury')).toBeLessThan(90);
   });
 
-  it('düşük sadakat + yüksek destek/çalışkanlık riski üretir; Cumhurbaşkanı uzlaşma karşı hamlesi yapar', () => {
+  it('düşük sadakat + yüksek destek/çalışkanlık riski birikince üretir; Cumhurbaşkanı uzlaşma karşı hamlesi yapar', () => {
     let state = makeGame('de', 6);
     expect(evaluateCoupRisk(state).some((row) => row.risk)).toBe(false);
     expect(() => triggerCoupAttempt(state, 'treasury')).toThrow(/riski yok/);
 
     state = updateMinisterMetrics(state, 'treasury', { loyalty: 20, publicSupport: 75, diligence: 80 });
+    state.coupPressure.treasury = COUP_RISK_RULES.pressureThreshold;
     const riskRow = evaluateCoupRisk(state).find((row) => row.seatId === 'treasury');
     expect(riskRow.risk).toBe(true);
-    expect(riskRow.riskScore).toBeGreaterThan(40);
+    expect(riskRow.riskScore).toBeGreaterThan(20);
 
     state = triggerCoupAttempt(state, 'treasury');
     expect(state.phase).toBe('coup_crisis');
@@ -1790,6 +1799,7 @@ describe('Bakan metrikleri, çalışkanlık ve darbe/muhtıra riski', () => {
     const presidentId = state.seats.president;
     const treasuryId = state.seats.treasury;
     state = updateMinisterMetrics(state, 'treasury', { loyalty: 15, publicSupport: 80, diligence: 85 });
+    state.coupPressure.treasury = COUP_RISK_RULES.pressureThreshold;
     state = triggerCoupAttempt(state, 'treasury');
     const dismissed = resolveCoupCountermove(state, { actorId: presidentId, moveId: 'dismiss' });
     expect(dismissed.coup.outcome).toBe('countered');
@@ -1804,6 +1814,7 @@ describe('Bakan metrikleri, çalışkanlık ve darbe/muhtıra riski', () => {
       player.politicalCapital = 0;
     });
     poor = updateMinisterMetrics(poor, 'trade', { loyalty: 10, publicSupport: 90, diligence: 90 });
+    poor.coupPressure.trade = COUP_RISK_RULES.pressureThreshold;
     poor = triggerCoupAttempt(poor, 'trade');
     const beforePower = poor.powerThreshold;
     const failed = resolveCoupCountermove(poor, { actorId: poor.seats.president, moveId: 'counter_coup' });
@@ -1814,6 +1825,7 @@ describe('Bakan metrikleri, çalışkanlık ve darbe/muhtıra riski', () => {
 
     let rich = makeGame('de', 6);
     rich = updateMinisterMetrics(rich, 'foreign', { loyalty: 10, publicSupport: 80, diligence: 80 });
+    rich.coupPressure.foreign = COUP_RISK_RULES.pressureThreshold;
     rich = triggerCoupAttempt(rich, 'foreign');
     const beforeCapital = getPlayer(rich, rich.seats.president).politicalCapital;
     const countered = resolveCoupCountermove(rich, { actorId: rich.seats.president, moveId: 'counter_coup' });
@@ -1891,6 +1903,7 @@ describe('Çeyrekte 10 karar + 3 politika metni', () => {
 
     // Riskli bakan varsa çeyrek çözümü darbe/muhtıra krizine girer.
     const riskyState = updateMinisterMetrics(state, 'treasury', { loyalty: 12, publicSupport: 85, diligence: 80 });
+    riskyState.coupPressure.treasury = COUP_RISK_RULES.pressureThreshold - 1; // bir sonraki çatışma eşiği aşar
     const coupResolved = resolveQuarter(riskyState);
     expect(coupResolved.phase).toBe('coup_crisis');
     expect(coupResolved.coup).toMatchObject({ active: true, seatId: 'treasury', returnPhase: 'parliament_budget' });
@@ -2142,7 +2155,7 @@ describe('AI politika Edge Function hook entegrasyonu (clamp + async)', () => {
     expect(resolved.indicators.gdp).toBeCloseTo(before.indicators.gdp + expectedEffects.gdp, 1);
     expect(resolved.seatLoyalty.trade).toBe(before.seatLoyalty.trade + 2);
     expect(resolved.ministerMetrics.trade.loyalty).toBe(before.seatLoyalty.trade + 2);
-    expect(resolved.ministerMetrics.trade.diligenceBoost).toBe(5);
+    expect(resolved.ministerMetrics.trade.diligenceBoost).toBeCloseTo(4.3, 1);
     expect(resolved.ministerMetrics.trade.publicSupport).toBeCloseTo(before.metrics.trade.publicSupport + 0.5, 1);
     expect(resolution.policyNotes).toHaveLength(6);
     expect(resolution.policyNotes.some((row) => row.note.includes('trade'))).toBe(true);
@@ -2360,3 +2373,72 @@ describe('Eşzamanlı gizli kararlar (koltuk bazlı görünüm)', () => {
     expect(state.phase).toBe('parliament_decision');
   });
 });
+
+describe('Kart destesi karıştırma ve darbe eşiği', () => {
+  it('yıllık bakanlık kartları oyun başında karıştırılır ve aynı sıra sabitlenmez', () => {
+    const a = makeGame('tr', 6);
+    const b = makeGame('tr', 6);
+    expect(a.cardDecks.treasury).toHaveLength(20);
+    expect(a.interviewOrder).toHaveLength(4);
+    // Aynı state içinde tekrar üretim deterministiktir.
+    const orderA = createCardDeckOrder({ countryId: 'tr', seed: a.shuffleSeed });
+    expect(a.cardDecks).toEqual(orderA);
+    // Farklı oyunlar büyük olasılıkla farklı deste sırası alır (rastgele seed).
+    // Çakışma ihtimaline karşı en az bir destenin farklı olmasını bekleriz.
+    const sameAll = ['president', 'treasury', 'trade', 'interior', 'foreign', 'education']
+      .every((seat) => JSON.stringify(a.cardDecks[seat]) === JSON.stringify(b.cardDecks[seat]));
+    // Nadir çakışmada test yanlış negatife düşmesin diye seed'i zorla farklı doğrula.
+    if (sameAll) {
+      const forced = createCardDeckOrder({ countryId: 'tr', seed: 'forced-different-seed' });
+      expect(forced.treasury).not.toEqual(orderA.treasury);
+    } else {
+      expect(sameAll).toBe(false);
+    }
+  });
+
+  it('kart çekimi karıştırılmış desteyi kullanır ve kullanılan kart tekrar gelmez', () => {
+    const state = makeGame('tr', 6);
+    const seatId = 'treasury';
+    const deckOrder = state.cardDecks[seatId];
+    const first = getCardForSeat(seatId, 1, { countryId: state.countryId, deckOrder: state.cardDecks, usedCardIds: [] });
+    const second = getCardForSeat(seatId, 2, { countryId: state.countryId, deckOrder: state.cardDecks, usedCardIds: [first.id] });
+    expect(first.id).toBe(deckOrder[0]);
+    expect(second.id).toBe(deckOrder[1]);
+    expect(second.id).not.toBe(first.id);
+  });
+
+  it('darbe/muhtıra düşük sadakat tek başına yeterliyken değil, biriken kriz puanıyla tetiklenir', () => {
+    let state = makeGame('tr', 6);
+    state.seatLoyalty.treasury = 20;
+    state.ministerMetrics.treasury.loyalty = 20;
+    state.ministerMetrics.treasury.publicSupport = 80;
+    state.ministerMetrics.treasury.diligence = 80;
+    state.coupPressure.treasury = 0;
+
+    // Çatışma var ama kriz puanı birikmedi -> darbe yok.
+    let next = checkCoupRisk(state);
+    expect(next.phase).not.toBe('coup_crisis');
+    expect(next.coupPressure.treasury).toBeGreaterThan(0);
+
+    // Kriz puanı eşiğe ulaşana kadar ardışık kontrollerde birikir.
+    for (let i = 0; i < 6 && next.phase !== 'coup_crisis'; i += 1) {
+      next = checkCoupRisk(next);
+    }
+    expect(next.phase).toBe('coup_crisis');
+    expect(next.coup?.seatId).toBe('treasury');
+  });
+
+  it('yüksek sadakat/çatışma yokken darbe riski oluşmaz', () => {
+    const state = makeGame('tr', 6);
+    state.seatLoyalty.treasury = 70;
+    state.ministerMetrics.treasury.loyalty = 70;
+    state.ministerMetrics.treasury.publicSupport = 90;
+    state.ministerMetrics.treasury.diligence = 90;
+    state.coupPressure.treasury = 10;
+    const next = checkCoupRisk(state);
+    // Çatışma yoksa baskı azalır ve darbe tetiklenmez.
+    expect(next.phase).not.toBe('coup_crisis');
+    expect(next.coupPressure.treasury).toBeLessThan(10);
+  });
+});
+

@@ -41,14 +41,78 @@ export function getMinistryDeck(seatId, options = {}) {
   return getDeckForSeat(seatId, options);
 }
 
-export function getCardForSeat(seatId, year = 1, context = {}) {
+export function hashSeed(value) {
+  const str = String(value ?? '');
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i += 1) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+export function makeSeededRng(seed) {
+  let t = hashSeed(seed) || 1;
+  return () => {
+    t += 0x6d2b79f5;
+    let x = Math.imul(t ^ (t >>> 15), t | 1);
+    x ^= x + Math.imul(x ^ (x >>> 7), x | 61);
+    return ((x ^ (x >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+export function shuffleArray(items, rng = Math.random) {
+  const arr = [...items];
+  for (let i = arr.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(rng() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+export function createCardDeckOrder({ countryId = 'tr', seed = 1 } = {}) {
+  const order = {};
+  for (const seatId of Object.keys(ALL_CARD_DECKS)) {
+    const deck = getDeckForSeat(seatId, { countryId });
+    const rng = makeSeededRng(`${seed}|${countryId}|${seatId}`);
+    order[seatId] = shuffleArray(deck.map((card) => card.id), rng);
+  }
+  return order;
+}
+
+function orderedDeck(seatId, context = {}) {
   const list = getDeckForSeat(seatId, context);
+  if (!list.length) return [];
+  const explicitOrder = context.deckOrder?.[seatId] ?? context.deckOrderBySeat ?? null;
+  if (Array.isArray(explicitOrder) && explicitOrder.length > 0) {
+    const byId = new Map(list.map((card) => [card.id, card]));
+    const ordered = explicitOrder.map((id) => byId.get(id)).filter(Boolean);
+    for (const card of list) {
+      if (!explicitOrder.includes(card.id)) ordered.push(card);
+    }
+    return ordered;
+  }
+  if (context.shuffleSeed !== undefined && context.shuffleSeed !== null) {
+    const rng = makeSeededRng(`${context.shuffleSeed}|${context.countryId ?? ''}|${seatId}`);
+    return shuffleArray(list, rng);
+  }
+  return list;
+}
+
+export function getCardForSeat(seatId, year = 1, context = {}) {
+  const hasShuffle = (context.deckOrder && typeof context.deckOrder === 'object') || (context.deckOrderBySeat != null) || (context.shuffleSeed !== undefined && context.shuffleSeed !== null);
+  const list = orderedDeck(seatId, context);
   if (!list.length) return null;
   const used = new Set(context.usedCardIds ?? []);
   const unused = list.filter((card) => !used.has(card.id));
-  const pool = unused.length ? unused : list; // havuz biterse (normalde olmaz) başa sar
+  const pool = unused.length ? unused : list;
+  if (hasShuffle) {
+    // Karıştırılmış deste: sıradaki kullanılmamış kart.
+    return pool[0] ?? null;
+  }
+  // Geriye dönük uyumluluk (eski deterministik çağrılar).
   const index = (Math.max(1, year) - 1) % pool.length;
-  return pool[index];
+  return pool[index] ?? null;
 }
 
 export function listAllCards() {

@@ -2,8 +2,8 @@ import { COUNTRY_MAP, COUNTRIES, TERM_YEARS, getCountryStart } from '../data/cou
 import { INDICATORS, INDICATOR_KEYS, clampIndicator, roundIndicator } from '../data/indicators';
 import { MINISTRY_SEATS, SEATS, SEAT_MAP, PLAYER_PACKAGES, describeSeatList, seatsForPlayerCount } from '../data/seats';
 import { ALIGN_BONUS, getDirectiveChoices } from '../data/directives';
-import { getCardForSeat } from '../data/ministryCards';
-import { BUBBLE_TYPES, getInterviewForYear } from '../data/interviewCards';
+import { getCardForSeat, createCardDeckOrder } from '../data/ministryCards';
+import { BUBBLE_TYPES, getInterviewForYear, createInterviewOrder } from '../data/interviewCards';
 import { buildNewspaperStory } from './newspaper';
 
 export const CONFIDENCE_BONUS = { baraj: 4, effects: { support: 1 } };
@@ -121,7 +121,9 @@ function clone(state) {
     if (next.lastPendingApplied === undefined) next.lastPendingApplied = [];
     if (!next.seatLoyalty || typeof next.seatLoyalty !== 'object') next.seatLoyalty = defaultSeatLoyalty();
     if (!next.voterGroups || typeof next.voterGroups !== 'object') next.voterGroups = defaultVoterGroups();
+    ensureDeckState(next);
     ensureMinisterMetrics(next);
+    ensureCoupPressure(next);
     ensureFogOfWar(next);
     ensureQuarterSession(next);
   }
@@ -173,6 +175,24 @@ function ensureUsedCardIds(state) {
     if (!Array.isArray(state.usedCardIds[key])) state.usedCardIds[key] = [];
   }
   return state.usedCardIds;
+}
+
+function ensureDeckState(state) {
+  if (!state || typeof state !== 'object') return state;
+  if (state.shuffleSeed === undefined || state.shuffleSeed === null || state.shuffleSeed === '') {
+    state.shuffleSeed = `${state.id ?? 'legacy'}-${state.countryId ?? 'tr'}`;
+  }
+  const validDecks = state.cardDecks && typeof state.cardDecks === 'object';
+  if (!validDecks) {
+    state.cardDecks = createCardDeckOrder({ countryId: state.countryId ?? 'tr', seed: state.shuffleSeed });
+  } else {
+    const base = createCardDeckOrder({ countryId: state.countryId ?? 'tr', seed: state.shuffleSeed });
+    state.cardDecks = { ...base, ...state.cardDecks };
+  }
+  if (!Array.isArray(state.interviewOrder) || state.interviewOrder.length === 0) {
+    state.interviewOrder = createInterviewOrder(state.shuffleSeed);
+  }
+  return state;
 }
 
 function getCurrentYearAnnualDecisionMap(state) {
@@ -241,6 +261,8 @@ export function getAnnualDecisionView(state, viewerId = null) {
           : getCardForSeat(seatId, state.year, {
               countryId: state.countryId,
               usedCardIds: state.usedCardIds?.[seatId] ?? [],
+              deckOrder: state.cardDecks,
+              shuffleSeed: state.shuffleSeed,
             });
         return {
           seatId,
@@ -300,7 +322,7 @@ export function getActiveDecision(state, viewerId = null) {
     seatId,
     seat: SEAT_MAP[seatId],
     player: getPlayerBySeat(state, seatId),
-    card: getCardForSeat(seatId, state.year, { countryId: state.countryId, usedCardIds }),
+    card: getCardForSeat(seatId, state.year, { countryId: state.countryId, usedCardIds, deckOrder: state.cardDecks, shuffleSeed: state.shuffleSeed }),
   };
 }
 
@@ -319,7 +341,7 @@ export function getPresidentDecision(state, viewerId = null) {
     seatId,
     seat: SEAT_MAP[seatId],
     player: getPlayerBySeat(state, seatId),
-    card: getCardForSeat(seatId, state.year, { countryId: state.countryId, usedCardIds }),
+    card: getCardForSeat(seatId, state.year, { countryId: state.countryId, usedCardIds, deckOrder: state.cardDecks, shuffleSeed: state.shuffleSeed }),
   };
 }
 
@@ -356,7 +378,8 @@ export function ensureVoterGroups(state) {
 }
 
 function defaultSeatLoyalty() {
-  return { president: 70, treasury: 65, trade: 65, interior: 65, foreign: 65, education: 65 };
+  // Başlangıç sadakati makul seviyede: erken oyun rastgele darbe üretmemeli.
+  return { president: 72, treasury: 68, trade: 68, interior: 68, foreign: 68, education: 68 };
 }
 
 export function ensureSeatLoyalty(state) {
@@ -397,6 +420,7 @@ function ensureLastEffectChain(state) {
 export function normalizeGameState(state) {
   if (!state || typeof state !== 'object') return state;
   ensureUsedCardIds(state);
+  ensureDeckState(state);
   ensurePendingEffects(state);
   ensureLastEffectChain(state);
   ensureSeatLoyalty(state);
@@ -405,6 +429,7 @@ export function normalizeGameState(state) {
   ensurePolicySettings(state);
   ensurePromises(state);
   ensureMinisterMetrics(state);
+  ensureCoupPressure(state);
   ensureFogOfWar(state);
   ensureQuarterSession(state);
   if (state.coup === undefined) state.coup = null;
@@ -663,6 +688,9 @@ export function createGame({ countryId = 'tr', playerNames = [], playerCount = 6
   const seats = {};
   players.forEach((player) => player.seatIds.forEach((seatId) => (seats[seatId] = player.id)));
 
+  const shuffleSeed = (typeof crypto !== 'undefined' && crypto.getRandomValues)
+    ? Array.from(crypto.getRandomValues(new Uint32Array(2))).map((n) => n.toString(16)).join('')
+    : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
   const state = {
     version: 1,
     id: `game-${Date.now()}`,
@@ -694,6 +722,9 @@ export function createGame({ countryId = 'tr', playerNames = [], playerCount = 6
     history: [],
     log: [],
     usedCardIds: { president: [], treasury: [], trade: [], interior: [], foreign: [], education: [] },
+    cardDecks: createCardDeckOrder({ countryId: country.id, seed: shuffleSeed }),
+    interviewOrder: createInterviewOrder(shuffleSeed),
+    shuffleSeed,
     pendingEffects: [],
     lastEffectChain: null,
     lastVoterDelta: null,
@@ -708,6 +739,7 @@ export function createGame({ countryId = 'tr', playerNames = [], playerCount = 6
     quarterSession: defaultQuarterSession(1),
     coup: null,
     coupHistory: [],
+    coupPressure: defaultCoupPressure(),
     yearEndReveal: null,
   };
 
@@ -860,7 +892,7 @@ export function chooseDirective(state, directiveId, actorId = null) {
     base = resolveBudget(state, { allocations: {} });
   }
   if (base.phase !== 'parliament_directive') fail('Şu anda direktif seçilemez.');
-  const directive = getDirectiveChoices(base.year).find((item) => item.id === directiveId);
+  const directive = getDirectiveChoices(base.year, { shuffleSeed: base.shuffleSeed }).find((item) => item.id === directiveId);
   if (!directive) fail('Bu yıl için geçersiz direktif.');
   const next = clone(base);
   ensureUsedCardIds(next);
@@ -876,7 +908,7 @@ export function chooseDirective(state, directiveId, actorId = null) {
   }
   if (checkCollapse(next, 'Cumhurbaşkanı direktifi bütçeyi sıfırladı')) return next;
   next.decisionIndex = 0;
-  const presidentCard = getCardForSeat('president', next.year, { countryId: next.countryId, usedCardIds: next.usedCardIds.president ?? [] });
+  const presidentCard = getCardForSeat('president', next.year, { countryId: next.countryId, usedCardIds: next.usedCardIds.president ?? [], deckOrder: next.cardDecks, shuffleSeed: next.shuffleSeed });
   next.presidentDecisionPending = Boolean(presidentCard);
   next.phase = 'parliament_decision';
   return next;
@@ -1002,7 +1034,7 @@ function recordDecision(state, { active, option, logTone }) {
   }
   // Sadakat kritik eşiğin altına düştüyse deterministik uyarı
   const loyalty = state.seatLoyalty?.[active.seatId] ?? 65;
-  if (loyalty < 35) {
+  if (loyalty <= COUP_RISK_RULES.maxLoyalty) {
     pushLog(
       state,
       `Kulis uyarısı: ${active.seat.title} sadakati ${loyalty}/100. Son karar: ${active.card.title} -> ${option.label}.`,
@@ -1083,6 +1115,8 @@ export function submitAnnualDecision(state, actorId, seatId, optionId) {
   const card = getCardForSeat(seatId, state.year, {
     countryId: state.countryId,
     usedCardIds: state.usedCardIds?.[seatId] ?? [],
+    deckOrder: state.cardDecks,
+    shuffleSeed: state.shuffleSeed,
   });
   if (!card) fail('Aktif karar kartı bulunamadı.');
   const option = card.options.find((item) => item.id === optionId);
@@ -1232,7 +1266,7 @@ export function resolveVeto(state, useVeto, actorId = null) {
 export function proceedToInterview(state) {
   if (state.phase !== 'parliament_result') fail('Önce meclis oylaması sonuçlanmalı.');
   const next = clone(state);
-  const card = getInterviewForYear(next.year);
+  const card = getInterviewForYear(next.year, { order: next.interviewOrder, shuffleSeed: next.shuffleSeed });
   const preferredPlayer = getPlayerBySeat(next, card.preferredSeat);
   const guest = preferredPlayer ?? next.players.find((player) => !player.seatIds.includes('president')) ?? next.players[0];
   const participants = next.players
@@ -1269,7 +1303,7 @@ export function proceedToInterview(state) {
 export function answerInterview(state, type, actorId = null) {
   if (state.phase !== 'interview_dialogue') fail('Şu anda röportaj cevabı beklenmiyor.');
   if (actorId && state.interview?.guestPlayerId) requirePlayerActor(state, state.interview.guestPlayerId, actorId, 'Bu röportaj sorusunu sadece konuk yanıtlayabilir.');
-  const card = getInterviewForYear(state.year);
+  const card = getInterviewForYear(state.year, { order: state.interviewOrder, shuffleSeed: state.shuffleSeed });
   const stepData = card.steps[state.interview.step];
   const response = stepData?.responses?.[type];
   const bubble = BUBBLE_TYPES[type];
@@ -1327,10 +1361,10 @@ export function answerInterview(state, type, actorId = null) {
   );
 
   const loyaltyAfter = next.seatLoyalty?.[guestSeatId] ?? 65;
-  if (loyaltyAfter < 35) {
+  if (loyaltyAfter <= COUP_RISK_RULES.maxLoyalty) {
     pushLog(
       next,
-      `Kulis sızıntısı: ${SEAT_MAP[guestSeatId]?.title ?? guestSeatId} sadakati ${loyaltyAfter}/100. Neden: R?portajda "${bubble.label}" se?imi.`,
+      `Kulis sızıntısı: ${SEAT_MAP[guestSeatId]?.title ?? guestSeatId} sadakati ${loyaltyAfter}/100. Neden: Röportajda "${bubble.label}" seçimi.`,
       'warn',
     );
   }
@@ -1420,7 +1454,7 @@ export function publishNewspaper(state) {
   next.yearMandateDrift = mandateDrift;
   next.powerThreshold = Math.min(100, Math.round((beforePower + drift.baraj + mandateDrift.baraj) * 10) / 10);
 
-  const card = getInterviewForYear(next.year);
+  const card = getInterviewForYear(next.year, { order: next.interviewOrder, shuffleSeed: next.shuffleSeed });
   const guest = getPlayer(next, next.interview.guestPlayerId);
   const lastAnswer = next.interview.answers[next.interview.answers.length - 1] ?? null;
   const yearPowerDelta = Math.round((next.powerThreshold - next.powerYearStart) * 10) / 10;
@@ -2115,6 +2149,21 @@ function defaultMinisterMetrics() {
   return base;
 }
 
+function defaultCoupPressure() {
+  return { president: 0, treasury: 0, trade: 0, interior: 0, foreign: 0, education: 0 };
+}
+
+export function ensureCoupPressure(state) {
+  const base = defaultCoupPressure();
+  const existing = state?.coupPressure && typeof state.coupPressure === 'object' ? state.coupPressure : {};
+  state.coupPressure = { ...base };
+  for (const key of Object.keys(base)) {
+    const value = Number(existing[key]);
+    state.coupPressure[key] = Number.isFinite(value) ? Math.max(0, Math.round(value)) : 0;
+  }
+  return state.coupPressure;
+}
+
 export function ensureMinisterMetrics(state, { syncLoyalty = true } = {}) {
   if (!state || typeof state !== 'object') return {};
   ensureSeatLoyalty(state);
@@ -2160,7 +2209,10 @@ function computeDiligenceForSeat(state, seatId) {
 export function refreshMinisterMetrics(state) {
   ensureMinisterMetrics(state);
   for (const seatId of STAT_SEATS) {
-    const boost = Number(state.ministerMetrics[seatId].diligenceBoost) || 0;
+    const rawBoost = Number(state.ministerMetrics[seatId].diligenceBoost) || 0;
+    // Boost (politika metni çabası) zamanla sönümlenir; kalıcı/şişirilmiş puan üretmez.
+    const boost = rawBoost > 0 ? Math.max(0, Math.round((rawBoost * 0.85) * 10) / 10) : Math.min(0, Math.round((rawBoost * 0.85) * 10) / 10);
+    state.ministerMetrics[seatId].diligenceBoost = boost;
     state.ministerMetrics[seatId].diligence = clampPercent(computeDiligenceForSeat(state, seatId) + boost);
     state.ministerMetrics[seatId].loyalty = Math.max(0, Math.min(100, Math.round(state.seatLoyalty?.[seatId] ?? state.ministerMetrics[seatId].loyalty)));
   }
@@ -2191,9 +2243,14 @@ export function computeDiligenceScore(state, seatId) {
 // --- Darbe / muhtıra riski ve karşı hamle ----------------------------------
 
 export const COUP_RISK_RULES = {
-  maxLoyalty: 35,
-  minPublicSupport: 60,
-  minDiligence: 65,
+  // Darbe/muhtıra yalnızca gerçekten düşük sadakat + yüksek halk desteği/çalışkanlık
+  // ve biriken kriz puanı ile tetiklenir.
+  maxLoyalty: 28,
+  minPublicSupport: 72,
+  minDiligence: 72,
+  pressureThreshold: 4,
+  pressureGain: 2,
+  pressureDecay: 1,
   counterCostCapital: 2,
   reconcileCostCapital: 1,
 };
@@ -2206,16 +2263,22 @@ export const COUP_COUNTERMOVES = [
 
 export function evaluateCoupRisk(state) {
   ensureMinisterMetrics(state);
+  ensureCoupPressure(state);
   const rows = STAT_SEATS.map((seatId) => {
     const m = state.ministerMetrics[seatId];
     const loyalty = m.loyalty;
     const publicSupport = m.publicSupport;
     const diligence = m.diligence;
-    const risk = loyalty <= COUP_RISK_RULES.maxLoyalty && (publicSupport >= COUP_RISK_RULES.minPublicSupport || diligence >= COUP_RISK_RULES.minDiligence);
+    const lowLoyalty = loyalty <= COUP_RISK_RULES.maxLoyalty;
+    const popularOrDiligent = publicSupport >= COUP_RISK_RULES.minPublicSupport || diligence >= COUP_RISK_RULES.minDiligence;
+    const conflict = lowLoyalty && popularOrDiligent;
+    const pressure = state.coupPressure?.[seatId] ?? 0;
+    const risk = conflict && pressure >= COUP_RISK_RULES.pressureThreshold;
     const riskScore = clampPercent(
-      Math.max(0, 40 - loyalty) * 2 +
-        Math.max(0, publicSupport - 55) * 1.5 +
-        Math.max(0, diligence - 55) * 1.2,
+      Math.max(0, 40 - loyalty) * 1.2 +
+        Math.max(0, publicSupport - 65) * 1.0 +
+        Math.max(0, diligence - 65) * 0.8 +
+        pressure * 8,
     );
     const playerId = state.seats?.[seatId] ?? null;
     return {
@@ -2226,11 +2289,13 @@ export function evaluateCoupRisk(state) {
       loyalty,
       publicSupport,
       diligence,
+      conflict,
+      pressure,
       risk,
       riskScore,
     };
   });
-  return rows.sort((a, b) => Number(b.risk) - Number(a.risk) || b.riskScore - a.riskScore);
+  return rows.sort((a, b) => Number(b.risk) - Number(a.risk) || b.riskScore - a.riskScore || b.pressure - a.pressure);
 }
 
 function applyCoupTrigger(state, riskRow) {
@@ -2262,6 +2327,14 @@ export function checkCoupRisk(state) {
   if (!state || state.phase === 'collapsed') return state;
   const next = clone(state);
   if (next.coup?.active) return next;
+  ensureCoupPressure(next);
+  const preview = evaluateCoupRisk(next);
+  // Biriken kriz puanı: yalnızca gerçek çatışma sürdükçe artar.
+  for (const row of preview) {
+    const before = next.coupPressure[row.seatId] ?? 0;
+    const delta = row.conflict ? COUP_RISK_RULES.pressureGain : -COUP_RISK_RULES.pressureDecay;
+    next.coupPressure[row.seatId] = Math.max(0, before + delta);
+  }
   const risks = evaluateCoupRisk(next);
   const candidate = risks.find((row) => row.risk);
   if (!candidate) return next;
@@ -2416,7 +2489,7 @@ function buildAnonymousInterviewReport(state, card, responses, totalEffects, tot
 export function submitConfidentialAnswer(state, actorId, type) {
   if (state.phase !== 'interview_dialogue') fail('Şu anda röportaj cevabı beklenmiyor.');
   if (!actorId) fail('Röportaj cevabı için oyuncu kimliği gerekli.');
-  const card = getInterviewForYear(state.year);
+  const card = getInterviewForYear(state.year, { order: state.interviewOrder, shuffleSeed: state.shuffleSeed });
   const stepDataLength = card.steps.length;
   const bubble = BUBBLE_TYPES[type];
   if (!bubble) fail('Geçersiz röportaj balonu.');
@@ -2523,7 +2596,7 @@ export function submitConfidentialAnswer(state, actorId, type) {
 export function getInterviewViewForPlayer(state, viewerId = null) {
   const iv = state?.interview;
   if (!iv) return null;
-  const card = getInterviewForYear(state.year);
+  const card = getInterviewForYear(state.year, { order: state.interviewOrder, shuffleSeed: state.shuffleSeed });
   const totalSteps = card.steps.length;
   const responses = iv.responses && typeof iv.responses === 'object' ? iv.responses : {};
   const participants = (iv.participants || []).map((p) => ({
@@ -2791,7 +2864,7 @@ export function getPlayerVisibleState(state, viewerId = null) {
   }
   if (view.interview && view.interview.mode === 'confidential') {
     const iv = view.interview;
-    const totalSteps = getInterviewForYear(view.year).steps.length;
+    const totalSteps = getInterviewForYear(view.year, { order: view.interviewOrder, shuffleSeed: view.shuffleSeed }).steps.length;
     view.interview = {
       ...iv,
       responses: viewerId && iv.responses?.[viewerId] ? { [viewerId]: iv.responses[viewerId] } : {},

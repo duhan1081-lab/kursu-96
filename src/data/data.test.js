@@ -3,7 +3,7 @@ import { COUNTRIES, COUNTRY_MAP, TERM_YEARS, getCountryStart } from './countries
 import { INDICATORS, INDICATOR_KEYS, clampIndicator, formatDelta, formatIndicatorValue, isImprovement } from './indicators';
 import { PLAYER_PACKAGES, SEATS, SEAT_MAP, MINISTRY_SEATS, describeSeatList, seatsForPlayerCount } from './seats';
 import { DIRECTIVES, DIRECTIVE_SETS, TAG_LABELS, getDirectiveChoices } from './directives';
-import { CARD_MAP, MINISTRY_CARDS, PRESIDENT_CARDS, ALL_CARD_DECKS, getCardForSeat, getDeckForSeat, validateCardCatalog } from './ministryCards';
+import { CARD_MAP, MINISTRY_CARDS, PRESIDENT_CARDS, ALL_CARD_DECKS, getCardForSeat, getDeckForSeat, validateCardCatalog, createCardDeckOrder } from './ministryCards';
 import { BUBBLE_ORDER, BUBBLE_TYPES, INTERVIEW_CARDS, getInterviewForYear } from './interviewCards';
 import { GLOSSARY, splitTipText } from './glossary';
 import { AVATAR_KEYS, AVATAR_ROWS } from '../components/ui/PixelAvatar';
@@ -185,28 +185,32 @@ describe('Bakanlık kartları', () => {
     }
   });
 
-  it('her bakanlıkta 4 yıl boyunca farklı kart açılır ve tekrar etmez', () => {
+  it('her bakanlıkta kartlar karıştırılmış desteden seçilir ve tekrar etmez', () => {
     for (const seatId of MINISTRY_SEATS) {
-      const ids = [1, 2, 3, 4].map((year) => getCardForSeat(seatId, year, { countryId: 'tr' }).id);
-      expect(new Set(ids).size).toBe(4);
-      // kullanılan kartlar havuzdan çıkarılır
-      const used = [ids[0]];
-      const year2 = getCardForSeat(seatId, 2, { countryId: 'tr', usedCardIds: used }).id;
-      expect(year2).not.toBe(ids[0]);
+      const deckOrder = { [seatId]: getDeckForSeat(seatId, { countryId: 'tr' }).map((c) => c.id).slice().reverse() };
+      const first = getCardForSeat(seatId, 1, { countryId: 'tr', deckOrder, usedCardIds: [] });
+      const second = getCardForSeat(seatId, 2, { countryId: 'tr', deckOrder, usedCardIds: [first.id] });
+      const third = getCardForSeat(seatId, 3, { countryId: 'tr', deckOrder, usedCardIds: [first.id, second.id] });
+      expect(new Set([first.id, second.id, third.id]).size).toBe(3);
+      const year2 = getCardForSeat(seatId, 2, { countryId: 'tr', deckOrder, usedCardIds: [first.id] }).id;
+      expect(year2).not.toBe(first.id);
       expect(getCardForSeat('unknown', 1)).toBeNull();
     }
 
-    // Kilitsiz destede mod döngüsü tam tur sonrası başa döner.
-    const treasuryIds = getDeckForSeat('treasury', { countryId: 'tr' }).map((c) => c.id);
-    expect(getCardForSeat('treasury', 21, { countryId: 'tr' }).id).toBe(treasuryIds[0]);
-    expect(getCardForSeat('treasury', 2, { countryId: 'tr' }).id).toBe(treasuryIds[1]);
+    const a = createCardDeckOrder({ countryId: 'tr', seed: 'seed-a' });
+    const b = createCardDeckOrder({ countryId: 'tr', seed: 'seed-a' });
+    const c = createCardDeckOrder({ countryId: 'tr', seed: 'seed-b' });
+    expect(a.treasury).toEqual(b.treasury);
+    expect(a.treasury).not.toEqual(c.treasury);
 
-    // Kenya'ya kilitli kart Turkey havuzundan filtrelendiği için foreign döngüsü farklı uzunluktadır.
+    const treasuryIds = getDeckForSeat('treasury', { countryId: 'tr' }).map((c) => c.id);
+    const wrapped = getCardForSeat('treasury', 99, { countryId: 'tr', deckOrder: { treasury: treasuryIds }, usedCardIds: treasuryIds });
+    expect(wrapped.id).toBe(treasuryIds[0]);
+
     const foreignTr = getDeckForSeat('foreign', { countryId: 'tr' }).map((c) => c.id);
     const foreignKe = getDeckForSeat('foreign', { countryId: 'ke' }).map((c) => c.id);
     expect(foreignTr.length).toBe(foreignKe.length - 1);
   });
-
   it('ülke kilidi sadece uygun ülkede kartı gösterir', () => {
     const kenyaForeign = getDeckForSeat('foreign', { countryId: 'ke' }).map((card) => card.id);
     const turkeyForeign = getDeckForSeat('foreign', { countryId: 'tr' }).map((card) => card.id);
