@@ -11,6 +11,7 @@ export const CENSURE_PENALTY = { baraj: -14, effects: { support: -4, social: -1 
 export const VETO_COST = { baraj: -2, effects: {} };
 export const STARTING_CAPITAL = 5;
 const VOTE_ORDER = SEATS.map((seat) => seat.id);
+const ANNUAL_DECISION_SEATS = SEATS.map((seat) => seat.id);
 
 export const SCENE_BY_PHASE = {
   lobby: 'lobby',
@@ -131,8 +132,13 @@ function fail(message) {
   throw new Error(`[KÜRSÜ '96] ${message}`);
 }
 
-function pushLog(state, text, tone = 'neutral') {
-  state.log = [{ id: `${state.year}-${state.log.length + 1}-${Date.now()}`, year: state.year, text, tone }, ...(state.log ?? [])].slice(0, 60);
+function pushLog(state, text, tone = 'neutral', meta = null) {
+  const entry = { id: `${state.year}-${state.log.length + 1}-${Date.now()}`, year: state.year, text, tone };
+  if (meta && typeof meta === 'object') {
+    if (meta.playerId) entry.playerId = meta.playerId;
+    if (meta.seatId) entry.seatId = meta.seatId;
+  }
+  state.log = [entry, ...(state.log ?? [])].slice(0, 60);
 }
 
 export function getPresident(state) {
@@ -169,7 +175,120 @@ function ensureUsedCardIds(state) {
   return state.usedCardIds;
 }
 
-export function getActiveDecision(state) {
+function getCurrentYearAnnualDecisionMap(state) {
+  const year = state?.year ?? 1;
+  const map = {};
+  for (const decision of Array.isArray(state?.decisions) ? state.decisions : []) {
+    if (!decision || typeof decision !== 'object') continue;
+    if (decision.year !== undefined && Number(decision.year) !== Number(year)) continue;
+    if (!ANNUAL_DECISION_SEATS.includes(decision.seatId)) continue;
+    if (!map[decision.seatId]) map[decision.seatId] = decision;
+  }
+  return map;
+}
+
+export function getAnnualCabinetStatus(state) {
+  const decided = getCurrentYearAnnualDecisionMap(state);
+  return ANNUAL_DECISION_SEATS.map((seatId) => {
+    const seat = SEAT_MAP[seatId];
+    const playerId = state?.seats?.[seatId] ?? null;
+    const player = playerId ? getPlayer(state, playerId) : null;
+    const done = decided[seatId] ? 1 : 0;
+    const total = 1;
+    const status = done >= total ? 'done' : 'deciding';
+    return {
+      seatId,
+      seat,
+      seatTitle: seat?.title ?? seatId,
+      seatShort: seat?.short ?? seatId,
+      playerId,
+      playerName: player?.name ?? '—',
+      done,
+      total,
+      pending: total - done,
+      status,
+      statusLabel: status === 'done' ? 'Karar verdi' : 'Karar veriyor...',
+      label: status === 'done' ? 'Karar verdi' : 'Karar veriyor...',
+    };
+  });
+}
+
+export function getAnnualDecisionView(state, viewerId = null) {
+  if (!state || typeof state !== 'object') {
+    return { active: false, year: 1, phase: null, myCards: [], myPendingCards: [], myDecidedCards: [], cabinetStatus: [], allDone: false, remainingCount: 0 };
+  }
+  const phase = state.phase;
+  const active = phase === 'parliament_decision' || phase === 'parliament_president';
+  if (state.maskedFor && viewerId !== state.maskedFor) {
+    return { active, year: state.year ?? 1, phase, myCards: [], myPendingCards: [], myDecidedCards: [], cabinetStatus: [], allDone: false, remainingCount: 0 };
+  }
+  const decided = getCurrentYearAnnualDecisionMap(state);
+  const cabinetStatus = getAnnualCabinetStatus(state);
+  const viewer = viewerId ? getPlayer(state, viewerId) : null;
+  const ownerSeatIds = viewer
+    ? (Array.isArray(viewer.seatIds) && viewer.seatIds.length > 0
+        ? viewer.seatIds
+        : ANNUAL_DECISION_SEATS.filter((seatId) => state.seats?.[seatId] === viewerId))
+    : (viewerId ? [] : ANNUAL_DECISION_SEATS);
+  const ownedSeats = ANNUAL_DECISION_SEATS.filter((seatId) => ownerSeatIds.includes(seatId));
+  const myCards = active
+    ? ownedSeats.map((seatId) => {
+        const record = decided[seatId] ?? null;
+        const seat = SEAT_MAP[seatId];
+        const player = getPlayerBySeat(state, seatId) ?? (viewerId ? getPlayer(state, viewerId) : null);
+        const card = record
+          ? null
+          : getCardForSeat(seatId, state.year, {
+              countryId: state.countryId,
+              usedCardIds: state.usedCardIds?.[seatId] ?? [],
+            });
+        return {
+          seatId,
+          seat,
+          player,
+          card,
+          decided: Boolean(record),
+          chosen: record
+            ? {
+                optionId: record.optionId ?? null,
+                label: record.optionLabel ?? null,
+                cardId: record.cardId ?? null,
+                cardTitle: record.cardTitle ?? null,
+              }
+            : null,
+        };
+      })
+    : [];
+  const myPendingCards = myCards.filter((item) => !item.decided && item.card);
+  const myDecidedCards = myCards.filter((item) => item.decided);
+  const remainingCount = cabinetStatus.filter((row) => row.done < row.total).length;
+  return {
+    active,
+    year: state.year ?? 1,
+    phase,
+    myCards,
+    myPendingCards,
+    myDecidedCards,
+    cabinetStatus,
+    allDone: remainingCount === 0,
+    remainingCount,
+  };
+}
+
+export function getActiveDecision(state, viewerId = null) {
+  if (state?.maskedFor && viewerId !== state.maskedFor) return null;
+  if (viewerId) {
+    if (state.phase !== 'parliament_decision' && state.phase !== 'parliament_president') return null;
+    const view = getAnnualDecisionView(state, viewerId);
+    const pending = view.myPendingCards[0];
+    if (!pending) return null;
+    return {
+      seatId: pending.seatId,
+      seat: pending.seat,
+      player: pending.player,
+      card: pending.card,
+    };
+  }
   if (state.phase === 'parliament_president' || (state.phase === 'parliament_decision' && state.presidentDecisionPending)) {
     return getPresidentDecision(state);
   }
@@ -185,10 +304,16 @@ export function getActiveDecision(state) {
   };
 }
 
-export function getPresidentDecision(state) {
+export function getPresidentDecision(state, viewerId = null) {
+  if (state?.maskedFor && viewerId !== state.maskedFor) return null;
   const pending = state.phase === 'parliament_president' || (state.phase === 'parliament_decision' && state.presidentDecisionPending);
   if (!pending) return null;
   const seatId = 'president';
+  if (viewerId) {
+    if (!canPlayerActForSeat(state, seatId, viewerId)) return null;
+    const decided = getCurrentYearAnnualDecisionMap(state);
+    if (decided.president) return null;
+  }
   const usedCardIds = state.usedCardIds?.[seatId] ?? [];
   return {
     seatId,
@@ -434,10 +559,19 @@ function applyDuePendingEffects(state) {
       state,
       `Gecikmeli etki geldi (${item.sourceCardTitle}): ${item.label}. ${describePendingEffect(item)}.`,
       (item.baraj ?? 0) < 0 || Object.values(item.effects || {}).some((v) => v < 0) ? 'warn' : 'info',
+      { playerId: item.playerId, seatId: item.seatId },
     );
     applied.push(item);
   }
-  state.lastPendingApplied = applied.map((item) => ({ label: item.label, sourceCardTitle: item.sourceCardTitle, year: state.year, baraj: item.baraj ?? 0, effects: item.effects || {} }));
+  state.lastPendingApplied = applied.map((item) => ({
+    label: item.label,
+    sourceCardTitle: item.sourceCardTitle,
+    seatId: item.seatId ?? null,
+    playerId: item.playerId ?? null,
+    year: state.year,
+    baraj: item.baraj ?? 0,
+    effects: item.effects || {},
+  }));
   return applied;
 }
 
@@ -791,6 +925,10 @@ function recordDecision(state, { active, option, logTone }) {
     capital: (option.capital ?? 0) + extraCapital,
   });
   applyVoterGroupDelta(state, voterDelta, `${active.card.title}: ${option.label}`);
+  if (state.lastVoterDelta) {
+    state.lastVoterDelta.seatId = active.seatId;
+    state.lastVoterDelta.playerId = active.player.id;
+  }
 
   // Gecikmeli etki / borç faturası (1-2 tur/yıl sonra)
   let pendingAdded = null;
@@ -801,6 +939,7 @@ function recordDecision(state, { active, option, logTone }) {
       sourceYear: state.year,
       triggerYear: state.year + inYears,
       seatId: active.seatId,
+      playerId: active.player.id,
       sourceCardTitle: active.card.title,
       sourceOptionLabel: option.label,
       label: option.delayed.label ?? 'Gecikmeli Etki',
@@ -832,6 +971,7 @@ function recordDecision(state, { active, option, logTone }) {
       };
 
   state.decisions.push({
+    year: state.year,
     seatId: active.seatId,
     playerId: player.id,
     cardId: active.card.id,
@@ -850,13 +990,15 @@ function recordDecision(state, { active, option, logTone }) {
   });
   const usedForSeat = state.usedCardIds[active.seatId] ?? [];
   state.usedCardIds[active.seatId] = usedForSeat.includes(active.card.id) ? usedForSeat : [...usedForSeat, active.card.id];
+  const decisionLogMeta = { playerId: player.id, seatId: active.seatId };
   pushLog(
     state,
     `${player.name} (${active.seat.short}): “${option.label}” kararını imzaladı.${aligned ? ' Direktife uyum primi kazandı.' : ''}`,
     logTone ?? (aligned ? 'good' : 'neutral'),
+    decisionLogMeta,
   );
   if (pendingAdded) {
-    pushLog(state, `Etki zinciri: ${state.lastEffectChain.source} -> ${state.lastEffectChain.delayed}.`, 'info');
+    pushLog(state, `Etki zinciri: ${state.lastEffectChain.source} -> ${state.lastEffectChain.delayed}.`, 'info', decisionLogMeta);
   }
   // Sadakat kritik eşiğin altına düştüyse deterministik uyarı
   const loyalty = state.seatLoyalty?.[active.seatId] ?? 65;
@@ -865,6 +1007,7 @@ function recordDecision(state, { active, option, logTone }) {
       state,
       `Kulis uyarısı: ${active.seat.title} sadakati ${loyalty}/100. Son karar: ${active.card.title} -> ${option.label}.`,
       'warn',
+      decisionLogMeta,
     );
   }
   ensureMinisterMetrics(state);
@@ -923,6 +1066,48 @@ export function chooseDecision(state, optionId, actorId = null) {
   if (next.decisionIndex >= MINISTRY_SEATS.length) {
     next.phase = 'parliament_vote';
     next.vote = { index: 0, ballots: [], order: [...VOTE_ORDER] };
+  }
+  return next;
+}
+
+export function submitAnnualDecision(state, actorId, seatId, optionId) {
+  if (!state || state.phase === 'collapsed') fail('Hükümet düştüğü için karar alınamaz.');
+  if (!actorId) fail('Karar için oyuncu kimliği gerekli.');
+  if (!ANNUAL_DECISION_SEATS.includes(seatId)) fail('Geçersiz bakanlık kararı.');
+  if (state.phase !== 'parliament_decision' && state.phase !== 'parliament_president') {
+    fail('Şu anda bakanlık kararı beklenmiyor.');
+  }
+  requireSeatActor(state, seatId, actorId, 'Bu kararı sadece ilgili bakan verebilir.');
+  const decided = getCurrentYearAnnualDecisionMap(state);
+  if (decided[seatId]) fail('Bu yılki kararı zaten verildi.');
+  const card = getCardForSeat(seatId, state.year, {
+    countryId: state.countryId,
+    usedCardIds: state.usedCardIds?.[seatId] ?? [],
+  });
+  if (!card) fail('Aktif karar kartı bulunamadı.');
+  const option = card.options.find((item) => item.id === optionId);
+  if (!option) fail('Geçersiz karar seçeneği.');
+  const player = getPlayerBySeat(state, seatId) ?? getPlayer(state, actorId);
+  if (!player) fail('Aktif karar kartı bulunamadı.');
+  const active = { seatId, seat: SEAT_MAP[seatId], player, card };
+
+  const next = clone(state);
+  const result = recordDecision(next, { active, option });
+  if (result.collapsed) return next;
+
+  if (seatId === 'president') next.presidentDecisionPending = false;
+  const nowDecided = getCurrentYearAnnualDecisionMap(next);
+  const allDone = ANNUAL_DECISION_SEATS.every((id) => Boolean(nowDecided[id]));
+  if (allDone) {
+    next.presidentDecisionPending = false;
+    next.decisionIndex = MINISTRY_SEATS.length;
+    next.phase = 'parliament_vote';
+    next.vote = { index: 0, ballots: [], order: [...VOTE_ORDER] };
+  } else {
+    next.phase = 'parliament_decision';
+    let nextIndex = 0;
+    while (nextIndex < MINISTRY_SEATS.length && nowDecided[MINISTRY_SEATS[nextIndex]]) nextIndex += 1;
+    next.decisionIndex = nextIndex;
   }
   return next;
 }
@@ -2436,6 +2621,7 @@ export function getPlayerVisibleState(state, viewerId = null) {
   const sealed = view.fogOfWar?.sealed !== false && view.yearEndReveal == null;
   if (!sealed || !viewerId) return view;
 
+  view.maskedFor = viewerId;
   const viewer = getPlayer(view, viewerId);
   const viewerSeats = new Set(viewer?.seatIds ?? []);
   view.fogOfWar = {
@@ -2444,11 +2630,25 @@ export function getPlayerVisibleState(state, viewerId = null) {
     entries: (view.fogOfWar?.entries || []).filter((entry) => entry.playerId === viewerId),
     hiddenCount: (view.fogOfWar?.entries || []).filter((entry) => entry.playerId !== viewerId).length,
   };
+  if (view.usedCardIds && typeof view.usedCardIds === 'object') {
+    view.usedCardIds = Object.fromEntries(
+      Object.entries(view.usedCardIds).map(([seatId, cardIds]) => [
+        seatId,
+        viewerSeats.has(seatId) && Array.isArray(cardIds) ? [...cardIds] : [],
+      ]),
+    );
+  }
+  if (view.presidentDecisionPending) {
+    // Global boolean: whether the president has decided is already exposed by cabinet status.
+    view.presidentDecisionPending = false;
+  }
   if (Array.isArray(view.decisions)) {
     view.decisions = view.decisions.map((decision) => {
       if (decision.playerId === viewerId) return decision;
       return {
         ...decision,
+        cardId: null,
+        cardTitle: 'Gizli karar',
         optionId: null,
         optionLabel: 'Gizli — yıl sonunda açıklanacak',
         aligned: null,
@@ -2458,10 +2658,52 @@ export function getPlayerVisibleState(state, viewerId = null) {
         capital: 0,
         loyaltyDelta: null,
         voterDelta: {},
+        budgetLevel: null,
         delayed: decision.delayed ? { label: 'Gizli gecikmeli etki', inYears: decision.delayed.inYears } : null,
         hidden: true,
       };
     });
+  }
+  if (Array.isArray(view.pendingEffects)) {
+    view.pendingEffects = view.pendingEffects.map((item) => {
+      if (!item || typeof item !== 'object') return item;
+      if (!item.seatId || viewerSeats.has(item.seatId)) return item;
+      return {
+        ...item,
+        sourceCardTitle: 'Gizli karar',
+        sourceOptionLabel: null,
+        label: 'Gizli gecikmeli etki',
+        effects: {},
+        baraj: 0,
+        tags: [],
+        hidden: true,
+      };
+    });
+  }
+  if (Array.isArray(view.lastPendingApplied)) {
+    view.lastPendingApplied = view.lastPendingApplied.map((item) => {
+      if (!item || typeof item !== 'object') return item;
+      const owned =
+        (item.seatId && viewerSeats.has(item.seatId)) ||
+        (item.playerId && item.playerId === viewerId);
+      if (owned) return item;
+      return {
+        ...item,
+        sourceCardTitle: 'Gizli karar',
+        label: 'Gizli gecikmeli etki',
+        effects: {},
+        baraj: 0,
+        hidden: true,
+      };
+    });
+  }
+  if (view.lastVoterDelta && view.lastVoterDelta.seatId && !viewerSeats.has(view.lastVoterDelta.seatId)) {
+    view.lastVoterDelta = {
+      ...view.lastVoterDelta,
+      reason: 'Gizli karar etkisi (yıl sonunda açıklanacak)',
+      groups: {},
+      hidden: true,
+    };
   }
   if (view.lastEffectChain && !viewerSeats.has(view.lastEffectChain.seatId)) {
     view.lastEffectChain = {
@@ -2477,11 +2719,24 @@ export function getPlayerVisibleState(state, viewerId = null) {
   }
   if (Array.isArray(view.log)) {
     const viewerName = viewer?.name ?? '';
+    const ownsLogEntry = (entry) => {
+      if (entry?.playerId && entry.playerId === viewerId) return true;
+      if (entry?.seatId && viewerSeats.has(entry.seatId)) return true;
+      return false;
+    };
     view.log = view.log.map((entry) => {
       const text = typeof entry?.text === 'string' ? entry.text : '';
-      const ownDecisionLog = viewerName && text.startsWith(`${viewerName} `);
-      if ((text.includes('kararını imzaladı') || text.startsWith('Etki zinciri:')) && !ownDecisionLog) {
+      const hasOwnerMeta = Boolean(entry?.playerId || entry?.seatId);
+      const ownByMeta = ownsLogEntry(entry);
+      const ownDecisionLogByName = Boolean(viewerName) && text.startsWith(`${viewerName} (`);
+      const ownPolicyLogByName = Boolean(viewerName) && text.startsWith('Politika yazısı ') && text.includes(`(${viewerName})`);
+      const ownDecisionLog = hasOwnerMeta ? ownByMeta : ownDecisionLogByName;
+      if ((text.includes('kararını imzaladı') || text.startsWith('Etki zinciri:') || text.startsWith('Kulis uyarısı:') || text.startsWith('Gecikmeli etki geldi')) && !ownDecisionLog) {
         return { ...entry, text: 'Bir bakan gizli kararını imzaladı (yıl sonunda açıklanacak).', hidden: true };
+      }
+      const ownPolicyLog = hasOwnerMeta ? ownByMeta : ownPolicyLogByName;
+      if (text.startsWith('Politika yazısı ') && !ownPolicyLog) {
+        return { ...entry, text: 'Bir bakan gizli politika metni kaydetti (yıl sonunda açıklanacak).', hidden: true };
       }
       return entry;
     });
@@ -2499,6 +2754,7 @@ export function getPlayerVisibleState(state, viewerId = null) {
     };
   }
   if (view.quarterSession) {
+    const fullCabinetStatus = getQuarterCabinetStatus(view);
     const allDecisions = view.quarterSession.decisions || {};
     const allPolicyTexts = view.quarterSession.policyTexts || {};
     const decisions = {};
@@ -2507,15 +2763,31 @@ export function getPlayerVisibleState(state, viewerId = null) {
     }
     const policyTexts = {};
     if (allPolicyTexts[viewerId]) policyTexts[viewerId] = allPolicyTexts[viewerId];
-    view.quarterSession = {
+    const filterResolutionNotes = (resolution) => {
+      if (!resolution || typeof resolution !== 'object') return resolution;
+      return {
+        ...resolution,
+        policyNotes: (resolution.policyNotes || []).filter((note) => note.playerId === viewerId),
+      };
+    };
+    const sanitizedQuarter = {
       ...view.quarterSession,
+      masked: true,
       decisions,
       policyTexts,
       decisionCountTotal: Object.keys(allDecisions).length,
       policyCountByPlayer: Object.fromEntries(Object.entries(allPolicyTexts).map(([id, entries]) => [id, Array.isArray(entries) ? entries.length : 0])),
       hiddenChoiceCount: Object.keys(allDecisions).length - Object.keys(decisions).length,
       hiddenPolicyWriterCount: Object.keys(allPolicyTexts).filter((id) => id !== viewerId).length,
+      decisionStatusBySeat: Object.fromEntries(fullCabinetStatus.map((row) => [row.seatId, row])),
     };
+    if (sanitizedQuarter.lastResolution) {
+      sanitizedQuarter.lastResolution = filterResolutionNotes(sanitizedQuarter.lastResolution);
+    }
+    if (Array.isArray(sanitizedQuarter.resolvedQuarters)) {
+      sanitizedQuarter.resolvedQuarters = sanitizedQuarter.resolvedQuarters.map(filterResolutionNotes);
+    }
+    view.quarterSession = sanitizedQuarter;
   }
   if (view.interview && view.interview.mode === 'confidential') {
     const iv = view.interview;
@@ -2679,9 +2951,74 @@ export function ensureQuarterSession(state) {
   }
   if (Number.isFinite(existing.hiddenChoiceCount)) next.hiddenChoiceCount = existing.hiddenChoiceCount;
   if (Number.isFinite(existing.hiddenPolicyWriterCount)) next.hiddenPolicyWriterCount = existing.hiddenPolicyWriterCount;
+  if (existing.masked === true) next.masked = true;
+  if (existing.decisionStatusBySeat && typeof existing.decisionStatusBySeat === 'object') {
+    next.decisionStatusBySeat = { ...existing.decisionStatusBySeat };
+  }
   if (existing.lastResolution) next.lastResolution = existing.lastResolution;
   state.quarterSession = next;
   return state.quarterSession;
+}
+
+export function getQuarterCabinetStatus(state) {
+  const q = ensureQuarterSession(state);
+  if (q.masked === true && q.decisionStatusBySeat && typeof q.decisionStatusBySeat === 'object') {
+    return SEATS.map((seat) => {
+      const stored = q.decisionStatusBySeat[seat.id];
+      if (stored && typeof stored === 'object') {
+        const status = stored.status === 'done' ? 'done' : 'deciding';
+        return {
+          ...stored,
+          seatId: seat.id,
+          seat,
+          seatTitle: stored.seatTitle ?? seat.title,
+          seatShort: stored.seatShort ?? seat.short,
+          status,
+          statusLabel: status === 'done' ? 'Karar verdi' : 'Karar veriyor...',
+          label: status === 'done' ? 'Karar verdi' : 'Karar veriyor...',
+        };
+      }
+      const playerId = state?.seats?.[seat.id] ?? null;
+      const player = playerId ? getPlayer(state, playerId) : null;
+      return {
+        seatId: seat.id,
+        seat,
+        seatTitle: seat.title,
+        seatShort: seat.short,
+        playerId,
+        playerName: player?.name ?? '—',
+        done: 0,
+        total: QUARTER_DECISION_DEFS.filter((def) => def.seatId === seat.id).length,
+        pending: QUARTER_DECISION_DEFS.filter((def) => def.seatId === seat.id).length,
+        status: 'deciding',
+        statusLabel: 'Karar veriyor...',
+        label: 'Karar veriyor...',
+      };
+    });
+  }
+  const decisions = q.decisions && typeof q.decisions === 'object' ? q.decisions : {};
+  return SEATS.map((seat) => {
+    const seatDefs = QUARTER_DECISION_DEFS.filter((def) => def.seatId === seat.id);
+    const total = seatDefs.length;
+    const done = seatDefs.filter((def) => Boolean(decisions[def.id])).length;
+    const playerId = state?.seats?.[seat.id] ?? null;
+    const player = playerId ? getPlayer(state, playerId) : null;
+    const status = total > 0 && done >= total ? 'done' : 'deciding';
+    return {
+      seatId: seat.id,
+      seat,
+      seatTitle: seat.title,
+      seatShort: seat.short,
+      playerId,
+      playerName: player?.name ?? '—',
+      done,
+      total,
+      pending: Math.max(0, total - done),
+      status,
+      statusLabel: status === 'done' ? 'Karar verdi' : 'Karar veriyor...',
+      label: status === 'done' ? 'Karar verdi' : 'Karar veriyor...',
+    };
+  });
 }
 
 export function getQuarterEligibleWriters(state) {
@@ -3051,7 +3388,12 @@ function applyPolicyTextSubmission(state, actorId, clean, evaluated) {
     label: `Politika Yazısı ${slot}`,
     detail: clean,
   });
-  pushLog(next, `Politika yazısı ${slot}/${POLICY_TEXT_SLOTS} kaydedildi (${player.name}). İçerik yıl sonuna kadar gizli.`, 'info');
+  pushLog(
+    next,
+    `Politika yazısı ${slot}/${POLICY_TEXT_SLOTS} kaydedildi (${player.name}). İçerik yıl sonuna kadar gizli.`,
+    'info',
+    { playerId: actorId, seatId },
+  );
   return next;
 }
 
@@ -3251,22 +3593,65 @@ export function advanceQuarter(state) {
 export function getQuarterView(state, viewerId = null) {
   const progress = getQuarterProgress(state);
   const q = ensureQuarterSession(state);
+  const maskedMismatch = Boolean(state?.maskedFor && viewerId !== state.maskedFor);
   const myDecisions = {};
   const myPolicyTexts = {};
-  for (const [stepId, choice] of Object.entries(q.decisions || {})) {
-    if (!viewerId || choice.playerId === viewerId) myDecisions[stepId] = { ...choice };
+  if (!maskedMismatch) {
+    for (const [stepId, choice] of Object.entries(q.decisions || {})) {
+      if (!viewerId || choice.playerId === viewerId) myDecisions[stepId] = { ...choice };
+    }
+    for (const [playerId, entries] of Object.entries(q.policyTexts || {})) {
+      if (!viewerId || playerId === viewerId) myPolicyTexts[playerId] = structuredClone(entries);
+    }
   }
-  for (const [playerId, entries] of Object.entries(q.policyTexts || {})) {
-    if (!viewerId || playerId === viewerId) myPolicyTexts[playerId] = structuredClone(entries);
-  }
+  const viewer = viewerId ? getPlayer(state, viewerId) : null;
+  const ownedSeatIds = maskedMismatch
+    ? []
+    : viewerId
+      ? (viewer
+          ? (Array.isArray(viewer.seatIds) && viewer.seatIds.length > 0
+              ? viewer.seatIds
+              : [...new Set(QUARTER_DECISION_DEFS.filter((def) => state.seats?.[def.seatId] === viewerId).map((def) => def.seatId))])
+          : [])
+      : null;
+  const myCards = QUARTER_DECISION_DEFS
+    .filter((def) => !viewerId || (ownedSeatIds || []).includes(def.seatId))
+    .map((def) => {
+      const choice = myDecisions[def.id] ?? null;
+      return {
+        id: def.id,
+        seatId: def.seatId,
+        seat: SEAT_MAP[def.seatId],
+        title: def.title,
+        prompt: def.prompt,
+        options: def.options.map((option) => ({ ...option, effects: { ...(option.effects || {}) } })),
+        chosen: choice ? { optionId: choice.optionId, label: choice.label } : null,
+        decided: Boolean(choice),
+      };
+    });
+  const cabinetStatus = getQuarterCabinetStatus(state);
+  const resolutionSource = q.lastResolution ?? q.resolvedQuarters[q.resolvedQuarters.length - 1] ?? null;
+  const resolution = q.resolved && resolutionSource
+    ? {
+        ...resolutionSource,
+        policyNotes: maskedMismatch
+          ? []
+          : viewerId
+            ? (resolutionSource.policyNotes || []).filter((note) => note.playerId === viewerId)
+            : [...(resolutionSource.policyNotes || [])],
+      }
+    : null;
   return {
     progress,
     quarter: q.quarter,
     year: q.year,
     myDecisions,
     myPolicyTexts,
+    myCards,
+    cabinetStatus,
+    mySeats: ownedSeatIds ? [...ownedSeatIds] : QUARTER_DECISION_DEFS.map((def) => def.seatId).filter((seatId, index, arr) => arr.indexOf(seatId) === index),
     resolved: q.resolved,
-    resolution: q.resolved ? { ...(q.lastResolution ?? q.resolvedQuarters[q.resolvedQuarters.length - 1] ?? null) } : null,
+    resolution,
     sealedUntilYearEnd: state.fogOfWar?.sealed !== false,
   };
 }

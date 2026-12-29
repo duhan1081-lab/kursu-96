@@ -1,6 +1,6 @@
 # KÜRSÜ '96 — İktidar Oyunu
 
-3–6 oyuncunun tek ekran başında (veya Discord'da ekran paylaşarak) oynadığı, retro piksel-art / 90'lar gazete-TV estetiğinde sıra tabanlı bir siyaset simülasyonu prototipi.
+3–6 oyuncunun tek ekran başında (veya Discord'da ekran paylaşarak ya da online odada) oynadığı, retro piksel-art / 90'lar gazete-TV estetiğinde eşzamanlı gizli kararlara dayalı bir siyaset simülasyonu prototipi.
 
 Bir ülkenin kabinesini kurar, dört yasama yılı boyunca direktifler, bakanlık kararları, meclis oylamaları ve canlı TV röportajlarıyla ülkeyi yönetirsiniz. Ortak **İktidar Barajı** sıfıra inerse koalisyon çöker ve herkes kaybeder. Dönem sonunda **Seçim Gecesi**'nde en yüksek Siyasi Sermaye skorunu toplayan oyuncu, unvanlı bir gazete manşetiyle kazanır.
 
@@ -57,7 +57,7 @@ Bir dönem **4 yasama yılı** sürer. Her yıl sırasıyla:
 | # | Aşama | Ne olur? |
 |---|-------|----------|
 | 1 | **Cumhurbaşkanı Direktifi** | Cumhurbaşkanı üç hattan birini seçer (Fiyat İstikrarı, Sosyal Devlet, Şeffaflık & Reform). Hat, yıl boyunca hangi bakanlık seçeneklerinin **uyum primi** kazanacağını belirler. |
-| 2 | **5 Bakanlık Kararı** | Hazine, Ticaret, İçişleri, Dışişleri ve Eğitim bakanları sırayla A/B/C arasından seçim yapar. Bakanlık başına 20 kartlık havuzdan dönemin kartı gelir. Etiket uyumluysa **+1 Siyasi Sermaye, +2 Baraj** primi kazanılır. |
+| 2 | **5 Bakanlık Kararı** | Hazine, Ticaret, İçişleri, Dışişleri ve Eğitim bakanları kendi karar kartlarını yalnızca kendi ekranlarında görür ve A/B/C arasından eşzamanlı, gizli seçim yapar. Bakanlık başına 20 kartlık havuzdan dönemin kartı gelir. Etiket uyumluysa **+1 Siyasi Sermaye, +2 Baraj** primi kazanılır. |
 | 3 | **Meclis Oylaması** | Altı koltuğun her biri oy verir (Cumhurbaşkanı **2 oy** ağırlığındadır). Güven oyu kabul edilirse **+4 Baraj, +1 Halk Desteği**; gensoru kabul edilirse **−14 Baraj, −4 Halk Desteği, −1 Sosyal Huzur**. Gensoru kabul edilirse Cumhurbaşkanı yılda bir kez **veto** kullanabilir (maliyet **−2 Baraj**). |
 | 4 | **TV Röportajı (Kanal 90)** | Yılın röportaj kartından üç soru gelir; her soruda **Sadakat**, **Fake Muhalefet** veya **Kaçamak / Popülist** balonlarından biri seçilir. Siyasi Sermaye, baraj ve göstergeler etkilenir; oyuncunun unvanı bu dağılıma göre belirlenir. |
 | 5 | **Yıl Sonu Gazetesi** | Yılın bilançosu gazete manşetine dönüşür: en güçlü/zayıf kalem, 8 göstergenin önce→sonra tablosu, barajın yıl başı→rüzgâr öncesi→yıl sonu dökümü ve **ekonomik rüzgâr** düzeltmesi (−8…+4 Baraj). |
@@ -200,13 +200,15 @@ Metinlerdeki **iktidar barajı, gensoru, bütçe, faiz, enflasyon, ihale, dış 
 npm test
 ```
 
-Vitest (node ortamı) ile 5 dosyada 96 test çalışır:
+Vitest (node ortamı) ile 7 dosyada 162 test çalışır:
 
 - `src/data/data.test.js` — ülkeler ve Kenya bonusu, 8 gösterge, koltuk paketleri, direktifler, 20 kart × 3 seçenek tutarlılığı, etiket/sözlük kapsamı, röportaj kartları, tüm terim ipuçlarının 3–6 kelime kuralı, pixel avatar sprite boyutları.
 - `src/game/engine.test.js` — direktif, kararlar ve uyum primi, güven oyu/gensoru/veto akışları, röportaj, ekonomi rüzgârı, gazete muhasebesi, yıl geçişi, 4 yıllık tam dönem, tüm çöküş tetikleyicileri, salt çoğunluk ve kral yapıcı turları, unvanlar, 3/4/5/6 oyunculu paketler.
 - `src/game/newspaper.test.js` — delta hesabı, iyi/kötü kalem sıralaması, manşet kuralları, sütunlar, pull quote.
 - `src/services/ai.test.js` — anahtarsız `aiStatus`, `proposePolicy` / `commentOnMinimumWage` yedek şablonları ve tüm dalları, ülke adlarına gelen ekler.
 - `src/utils/turkish.test.js` — ülke/şehir adlarında bulunma hâli (`Türkiye’de`, `ABD’de`, `Paris’te`) ve oyuncu adlarında belirtme/iyelik ekleri (`Bora’yı`, `Selin’in`).
+- `src/services/room.test.js`, `src/services/ai.test.js`, `src/services/aiPolicyEdge.test.js` — oda fallback uyarıları, AI yedekleri ve Edge Function politika sınırları.
+- `src/game/engine.test.js` ayrıca eşzamanlı gizli yıllık/çeyrek kararlar, koltuk bazlı görünüm maskeleme ve kabine durum özetini kapsar.
 
 ---
 
@@ -216,10 +218,10 @@ Prototip bilinçli olarak "tek ekran / pass-and-play" çalışır; ancak motor v
 
 1. **Tek doğruluk kaynağı sunucu:** `engine.js` saf fonksiyonlarını bir sunucuya (Supabase Edge Function, Node vb.) taşıyın. İstemci yalnızca niyet gönderir (`{ type: 'chooseDecision', optionId: 'A' }`); sunucu doğrular, yeni `state`'i odadaki tüm istemcilere yayınlar.
 2. **Oturum soyutlaması:** `useGameSession`'ın sunduğu `game`, `apply(fn)`, `startGame`, `restartSameSetup`, `quitToSetup` sözleşmesini koruyup `apply` gövdesini WebSocket/Supabase Realtime çağrısıyla değiştirmek yeterlidir. Bileşenler yalnızca `props.game` ve callback'lerle konuşur.
-3. **Koltuk sahipliği:** `game.players[i].id` ile oturum açan kullanıcıyı eşleştirip yalnızca sırası gelen oyuncunun hamlesine izin verin. `state` zaten sıra bilgisini (`decisionIndex`, `vote.index`, `interview.step`, `election.kingmakerIndex`) ve tüm oy kayıtlarını içerir.
+3. **Koltuk sahipliği:** `game.players[i].id` ile oturum açan kullanıcıyı eşleştirip yalnızca kendi koltuklarının kararlarını vermesine izin verin. Yıllık ve çeyrek kararlar koltuk bazında eşzamanlıdır; `submitAnnualDecision` / `submitQuarterDecision` sahiplik ve tekrar kontrolü yapar.
 4. **Oda kodu ve yeniden bağlanma:** `localStorage` kalıcılığı yerine oda kimliği + sunucu tarafı `state` saklama kullanın; `getScene(state.phase)` ile her istemci aynı sahneyi açar.
 5. **AI katmanı:** `src/services/ai.js` çağrılarını sunucu arkasına alın; böylece API anahtarı istemciye sızmez, hız sınırı ve maliyet denetimi sunucuda yapılır.
-6. **Gizli bilgi:** Oyunun tamamı açık bilgidir (blöf veya gizli oy yoktur); bu yüzden durum senkronizasyonu için ek gizlilik katmanı gerekmez.
+6. **Gizli bilgi:** Bütçe, yıllık/çeyrek kararlar ve politika metinleri yıl sonuna kadar gizlidir. İstemciye gönderilen durum `getPlayerVisibleState(state, viewerId)` ile maskelenir; başka bakanların kartları, şıkları ve seçimleri yalnızca kabine durumu (`Karar verdi` / `Karar veriyor...`) olarak görünür, ayrıntılar yıl sonu gazetesinde açıklanır.
 
 ---
 

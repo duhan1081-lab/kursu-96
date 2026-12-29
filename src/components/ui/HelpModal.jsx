@@ -12,10 +12,10 @@ export default function HelpModal({ open, onClose }) {
         <section className="grid gap-3 border-b-2 border-dashed border-ink/25 pb-5 sm:grid-cols-3">
           <div className="border-2 border-ink/20 bg-white/40 p-3">
             <div className="flex items-center gap-2 font-news text-xl font-bold uppercase leading-none">
-              <MousePointerClick size={17} aria-hidden="true" /> Sırayla Oynanır
+              <MousePointerClick size={17} aria-hidden="true" /> Eşzamanlı Gizli Kararlar
             </div>
             <p className="mt-1.5 text-[13px]">
-              Tek ekranı paylaşın; Discord’da tartışın. Aktif oyuncu kartını seçer, sonra sıra bir sonraki koltuğa geçer. Gizli bilgi yoktur.
+              Tek ekranı paylaşın; Discord’da tartışın. Her bakan kendi karar kartını yalnızca kendi ekranında görür, kararlar eşzamanlı verilir ve seçimler yıl sonu gazetesinde açıklanır.
             </p>
           </div>
           <div className="border-2 border-ink/20 bg-white/40 p-3">

@@ -11,7 +11,6 @@ import {
   castVote,
   chooseDecision,
   chooseDirective,
-  choosePresidentDecision,
   assignCabinetSeat,
   confirmCabinet,
   getPlayerVisibleState,
@@ -26,6 +25,7 @@ import {
   resolveVeto,
   setPolicySetting,
   startGameWithRandomPresident,
+  submitAnnualDecision,
   submitConfidentialAnswer,
   submitPolicyTextAsync,
   submitQuarterDecision,
@@ -233,13 +233,16 @@ export default function App() {
     if (state.phase === 'lobby' || state.phase === 'president_vote') return startGameWithRandomPresident(state);
     return state;
   }), [apply, room]);
-  const handlePresidentDecision = useCallback((optionId) => apply((state) => {
-    if (online && !actorId) return state;
-    return choosePresidentDecision(state, optionId, actorId);
+  const handlePresidentDecision = useCallback((optionId, localActorId = null) => apply((state) => {
+    const resolvedActor = online ? actorId : (localActorId || state.seats?.president || null);
+    if (!resolvedActor) return state;
+    return submitAnnualDecision(state, resolvedActor, 'president', optionId);
   }), [apply, online, actorId]);
-  const handleDecision = useCallback((optionId) => apply((state) => {
-    if (online && !actorId) return state;
-    return chooseDecision(state, optionId, actorId);
+  const handleDecision = useCallback((optionId, seatId = null, localActorId = null) => apply((state) => {
+    const resolvedActor = online ? actorId : localActorId;
+    if (!resolvedActor) return state;
+    if (seatId) return submitAnnualDecision(state, resolvedActor, seatId, optionId);
+    return chooseDecision(state, optionId, online ? actorId : null);
   }), [apply, online, actorId]);
   const handleVote = useCallback((ballot) => apply((state) => {
     if (online && !actorId) return state;
@@ -362,6 +365,7 @@ export default function App() {
           onOpenAi={openAi}
           keyboardEnabled={keyboardEnabled}
           isHost={!online || room?.role === 'host'}
+          online={online}
         />
       );
     } else if (scene === 'interview') {

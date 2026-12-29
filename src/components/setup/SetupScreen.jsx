@@ -55,7 +55,7 @@ function HeroBroadcast() {
       </div>
       <div className="absolute bottom-2 right-6 -rotate-2 border-[3px] border-ink bg-brick px-4 py-2 text-paper shadow-pixel">
         <div className="font-pixel text-[8px] uppercase tracking-wider text-gold">3–6 Oyuncu • Tek Ekran</div>
-        <div className="mt-1 font-news text-lg font-bold uppercase leading-none">Discord’da Konuş, Sırayla Oyna</div>
+        <div className="mt-1 font-news text-lg font-bold uppercase leading-none">Discord’da Konuş, Eşzamanlı Oyna</div>
       </div>
       <div className="absolute bottom-9 left-4 rotate-[-5deg] border-2 border-gold bg-ink px-3 py-1.5 font-pixel text-[8px] uppercase tracking-wider text-gold shadow-pixelSm">
         Yıl Sonu Gazetesi
@@ -184,12 +184,12 @@ export default function SetupScreen({ onStart, onStartLobby, initialSetup, onOpe
               </p>
             </div>
             <p className="mt-4 max-w-2xl text-[15px] leading-relaxed text-paper/80">
-              Discord’da sesli konuşurken ekranı paylaşın; sırayla karar verin. <strong className="font-semibold text-paper">Cumhurbaşkanı</strong> direktif
+              Discord’da sesli konuşurken ekranı paylaşın; kararlarınızı eşzamanlı ve gizli verin. <strong className="font-semibold text-paper">Cumhurbaşkanı</strong> direktif
               yayımlar, bakanlar bütçeyi, sokakları ve diplomasiyi yönetir. Yıl sonunda gazete manşetleriyle yüzleşir, dönem bitiminde sandık
               başına geçersiniz. <strong className="font-semibold text-gold">İktidar Barajı</strong> sıfırlanırsa koalisyon çöker: herkes kaybeder.
             </p>
             <div className="mt-5 flex flex-wrap gap-2">
-              {['3–6 oyuncu', 'Sıra tabanlı / pass-and-play', '5 ülke', '8 gösterge', '4 yıllık dönem', 'Duolingo tarzı terim ipuçları'].map((chip) => (
+              {['3–6 oyuncu', 'Eşzamanlı gizli kararlar', '5 ülke', '8 gösterge', '4 yıllık dönem', 'Duolingo tarzı terim ipuçları'].map((chip) => (
                 <span key={chip} className="border-2 border-paper/20 bg-black/20 px-2.5 py-1 text-xs font-semibold text-paper/85">
                   {chip}
                 </span>

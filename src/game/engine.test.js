@@ -53,7 +53,9 @@ import {
   canHostStartGame,
   createGame,
   getActiveDecision,
+  getAnnualDecisionView,
   getPresidentDecision,
+  getQuarterCabinetStatus,
   getActiveKingmaker,
   getActiveVoter,
   getPlayerBySeat,
@@ -69,6 +71,7 @@ import {
   QUARTER_DECISION_COUNT,
   QUARTERS_PER_YEAR,
   resolveVeto,
+  submitAnnualDecision,
   submitConfidentialAnswer,
   submitPolicyText,
   submitQuarterDecision,
@@ -2160,5 +2163,200 @@ describe('AI politika Edge Function hook entegrasyonu (clamp + async)', () => {
     expect(plain.quarterSession.lastResolution.engines).toEqual(['rule-based']);
 
     await expect(resolveQuarterAsync(makeGame('de', 6), { aiHook: 'fonksiyon-degil' })).rejects.toThrow(/fonksiyon/);
+  });
+});
+
+describe('Eşzamanlı gizli kararlar (koltuk bazlı görünüm)', () => {
+  it('yıllık kararlarda her oyuncu yalnızca kendi kartını görür ve başkalarını beklemeden karar verir', () => {
+    let state = makeGame('de', 6);
+    const presidentId = state.seats.president;
+    const treasuryId = state.seats.treasury;
+    const tradeId = state.seats.trade;
+    state = chooseDirective(state, getDirectiveChoices(state.year)[0].id, presidentId);
+    expect(state.phase).toBe('parliament_decision');
+    expect(state.presidentDecisionPending).toBe(true);
+
+    const treasuryFullView = getAnnualDecisionView(state, treasuryId);
+    expect(treasuryFullView.myPendingCards.map((item) => item.seatId)).toEqual(['treasury']);
+    const treasuryCard = treasuryFullView.myPendingCards[0].card;
+    expect(treasuryCard).toBeTruthy();
+
+    const tradeMasked = getPlayerVisibleState(state, tradeId);
+    const tradeView = getAnnualDecisionView(tradeMasked, tradeId);
+    expect(tradeView.myCards.map((item) => item.seatId)).toEqual(['trade']);
+    expect(tradeView.myPendingCards.map((item) => item.seatId)).toEqual(['trade']);
+    expect(tradeView.cabinetStatus.find((row) => row.seatId === 'treasury')).toMatchObject({
+      status: 'deciding',
+      statusLabel: 'Karar veriyor...',
+    });
+    const tradeViewJson = JSON.stringify(tradeView);
+    expect(tradeViewJson).not.toContain(treasuryCard.title);
+    expect(tradeViewJson).not.toContain(treasuryCard.context);
+
+    // Maskelenmiş görünüm yanlış oyuncu kimliğiyle başka kartı açığa çıkarmaz.
+    expect(getAnnualDecisionView(tradeMasked, treasuryId).myPendingCards).toEqual([]);
+    expect(getActiveDecision(tradeMasked, treasuryId)).toBeNull();
+    expect(getActiveDecision(tradeMasked, tradeId).seatId).toBe('trade');
+
+    // Hazine, Cumhurbaşkanı henüz karar vermeden kendi kararını verebilir.
+    const treasuryOption = treasuryCard.options[0];
+    state = submitAnnualDecision(state, treasuryId, 'treasury', treasuryOption.id);
+    expect(state.presidentDecisionPending).toBe(true);
+    expect(state.phase).toBe('parliament_decision');
+    expect(() => submitAnnualDecision(state, treasuryId, 'treasury', treasuryOption.id)).toThrow(/zaten verildi/);
+    expect(() => submitAnnualDecision(state, tradeId, 'treasury', treasuryOption.id)).toThrow(/ilgili bakan/);
+
+    const treasuryAfter = getAnnualDecisionView(getPlayerVisibleState(state, treasuryId), treasuryId);
+    expect(treasuryAfter.myPendingCards).toEqual([]);
+    expect(treasuryAfter.myDecidedCards[0]).toMatchObject({ seatId: 'treasury', chosen: { optionId: treasuryOption.id } });
+    expect(treasuryAfter.cabinetStatus.find((row) => row.seatId === 'treasury').status).toBe('done');
+    expect(treasuryAfter.cabinetStatus.find((row) => row.seatId === 'president').status).toBe('deciding');
+
+    const tradeMaskedAfter = getPlayerVisibleState(state, tradeId);
+    const tradeAfter = getAnnualDecisionView(tradeMaskedAfter, tradeId);
+    expect(tradeAfter.myDecidedCards).toEqual([]);
+    expect(tradeAfter.myPendingCards.map((item) => item.seatId)).toEqual(['trade']);
+    expect(JSON.stringify(tradeAfter)).not.toContain(treasuryCard.title);
+    expect(tradeAfter.cabinetStatus.find((row) => row.seatId === 'treasury').status).toBe('done');
+    expect(tradeAfter.cabinetStatus.find((row) => row.seatId === 'president').status).toBe('deciding');
+    expect(tradeMaskedAfter.decisions.find((d) => d.seatId === 'treasury')).toMatchObject({
+      hidden: true,
+      optionId: null,
+      optionLabel: 'Gizli — yıl sonunda açıklanacak',
+      effects: {},
+    });
+    if (tradeMaskedAfter.lastVoterDelta) {
+      expect(tradeMaskedAfter.lastVoterDelta.hidden).toBe(true);
+      expect(tradeMaskedAfter.lastVoterDelta.reason).not.toContain(treasuryCard.title);
+    }
+  });
+
+  it('yıllık eşzamanlı akış tüm koltuklar karar verince oylamaya geçer ve yıl sonu gazetesi tüm seçimleri açar', () => {
+    let state = makeGame('de', 6);
+    state = chooseDirective(state, getDirectiveChoices(state.year)[0].id, state.seats.president);
+    const chosenBySeat = {};
+    const order = [...SEATS].reverse().map((seat) => seat.id);
+    for (const seatId of order) {
+      const actorId = state.seats[seatId];
+      const view = getAnnualDecisionView(getPlayerVisibleState(state, actorId), actorId);
+      const pending = view.myPendingCards.find((item) => item.seatId === seatId);
+      expect(pending).toBeTruthy();
+      const option = pending.card.options[0];
+      chosenBySeat[seatId] = { cardId: pending.card.id, optionId: option.id };
+      state = submitAnnualDecision(state, actorId, seatId, option.id);
+      if (seatId !== order[order.length - 1]) {
+        expect(state.phase).toBe('parliament_decision');
+      }
+    }
+    expect(state.phase).toBe('parliament_vote');
+    expect(state.vote).toMatchObject({ index: 0, ballots: [] });
+    expect(state.decisions).toHaveLength(6);
+
+    while (state.phase === 'parliament_vote') state = castVote(state, 'confidence');
+    state = proceedToInterview(state);
+    for (let i = 0; i < 3; i += 1) state = answerInterview(state, 'loyalty');
+    state = publishNewspaper(state);
+    expect(state.phase).toBe('newspaper');
+    expect(state.yearEndReveal).toMatchObject({ year: 1, revealed: true });
+    for (const seatId of Object.keys(chosenBySeat)) {
+      const record = state.decisions.find((decision) => decision.seatId === seatId && decision.year === 1);
+      expect(record).toMatchObject({ optionId: chosenBySeat[seatId].optionId, cardId: chosenBySeat[seatId].cardId });
+      expect(
+        state.yearEndReveal.choices.some(
+          (choice) =>
+            choice.source === 'annual_decision' &&
+            choice.seatId === seatId &&
+            choice.choiceId === `${chosenBySeat[seatId].cardId}:${chosenBySeat[seatId].optionId}`,
+        ),
+      ).toBe(true);
+    }
+  });
+
+  it('çeyrek kararlarında başka bakanın kartı, şıkları ve seçimi gizli kalır; kabine yalnızca durum görür', () => {
+    let state = makeGame('de', 6);
+    const treasuryId = state.seats.treasury;
+    const tradeId = state.seats.trade;
+
+    const treasuryView = getQuarterView(getPlayerVisibleState(state, treasuryId), treasuryId);
+    expect(treasuryView.myCards.filter((card) => card.seatId === 'treasury')).toHaveLength(2);
+    expect(treasuryView.myCards.every((card) => card.seatId === 'treasury')).toBe(true);
+    const treasuryCard = treasuryView.myCards.find((card) => card.id === 'q01_budget_line');
+    const chosenOption = treasuryCard.options[0];
+
+    const tradeMaskedBefore = getPlayerVisibleState(state, tradeId);
+    const tradeBefore = getQuarterView(tradeMaskedBefore, tradeId);
+    expect(tradeBefore.myCards.map((card) => card.seatId)).toEqual(['trade', 'trade']);
+    const tradeJsonBefore = JSON.stringify(tradeBefore);
+    expect(tradeJsonBefore).not.toContain(treasuryCard.title);
+    expect(tradeJsonBefore).not.toContain(treasuryCard.prompt);
+    for (const option of treasuryCard.options) expect(tradeJsonBefore).not.toContain(option.label);
+    expect(getQuarterView(tradeMaskedBefore, treasuryId).myCards).toEqual([]);
+    expect(getQuarterCabinetStatus(tradeMaskedBefore).find((row) => row.seatId === 'treasury')).toMatchObject({
+      done: 0,
+      total: 2,
+      status: 'deciding',
+      statusLabel: 'Karar veriyor...',
+    });
+
+    state = submitQuarterDecision(state, treasuryId, 'q01_budget_line', chosenOption.id);
+    const tradeAfterOne = getQuarterView(getPlayerVisibleState(state, tradeId), tradeId);
+    expect(tradeAfterOne.myDecisions).toEqual({});
+    expect(tradeAfterOne.cabinetStatus.find((row) => row.seatId === 'treasury')).toMatchObject({
+      done: 1,
+      total: 2,
+      status: 'deciding',
+      statusLabel: 'Karar veriyor...',
+    });
+    expect(tradeAfterOne.cabinetStatus.find((row) => row.seatId === 'trade')).toMatchObject({
+      done: 0,
+      total: 2,
+      status: 'deciding',
+      statusLabel: 'Karar veriyor...',
+    });
+    const tradeMaskedJson = JSON.stringify(getPlayerVisibleState(state, tradeId));
+    expect(tradeMaskedJson).not.toContain(treasuryCard.title);
+    expect(tradeMaskedJson).not.toContain(chosenOption.label);
+    expect(tradeMaskedJson).not.toContain('q01_budget_line');
+
+    // Ticaret kendi kartını hazinenin ikinci kararını beklemeden verebilir.
+    state = submitQuarterDecision(state, tradeId, 'q03_exports', 'open');
+    state = submitQuarterDecision(state, treasuryId, 'q02_interest', 'hike');
+    const tradeDoneView = getQuarterView(getPlayerVisibleState(state, tradeId), tradeId);
+    expect(tradeDoneView.myDecisions.q03_exports.optionId).toBe('open');
+    expect(tradeDoneView.myDecisions.q01_budget_line).toBeUndefined();
+    expect(tradeDoneView.cabinetStatus.find((row) => row.seatId === 'treasury').status).toBe('done');
+    expect(tradeDoneView.cabinetStatus.find((row) => row.seatId === 'trade').status).toBe('deciding');
+  });
+
+  it('üç oyunculu pakette çifte görevli oyuncu kendi tüm koltuk kartlarını görür, diğerlerini görmez', () => {
+    let state = makeGame('de', 3);
+    const p1 = state.seats.president;
+    const p2 = state.seats.treasury;
+    const p3 = state.seats.interior;
+    expect(getPlayer(state, p2).seatIds.slice().sort()).toEqual(['education', 'trade', 'treasury']);
+    expect(getPlayer(state, p3).seatIds.slice().sort()).toEqual(['foreign', 'interior']);
+    state = chooseDirective(state, getDirectiveChoices(state.year)[0].id, p1);
+
+    const p2Annual = getAnnualDecisionView(getPlayerVisibleState(state, p2), p2);
+    expect(p2Annual.myPendingCards.map((item) => item.seatId).slice().sort()).toEqual(['education', 'trade', 'treasury']);
+    expect(p2Annual.myCards.every((item) => ['education', 'trade', 'treasury'].includes(item.seatId))).toBe(true);
+
+    const p2Quarter = getQuarterView(getPlayerVisibleState(state, p2), p2);
+    expect(p2Quarter.myCards).toHaveLength(6);
+    expect(p2Quarter.myCards.every((card) => ['treasury', 'trade', 'education'].includes(card.seatId))).toBe(true);
+    const p3Quarter = getQuarterView(getPlayerVisibleState(state, p3), p3);
+    expect(p3Quarter.myCards).toHaveLength(3);
+    expect(p3Quarter.myCards.every((card) => ['interior', 'foreign'].includes(card.seatId))).toBe(true);
+    expect(JSON.stringify(p3Quarter.myCards)).not.toContain('Bütçe Çizgisi');
+
+    const educationCard = p2Quarter.myCards.find((card) => card.seatId === 'education');
+    state = submitQuarterDecision(state, p2, educationCard.id, educationCard.options[0].id);
+    expect(state.quarterSession.decisions[educationCard.id].playerId).toBe(p2);
+
+    const p2Annual2 = getAnnualDecisionView(getPlayerVisibleState(state, p2), p2);
+    const tradePending = p2Annual2.myPendingCards.find((item) => item.seatId === 'trade');
+    state = submitAnnualDecision(state, p2, 'trade', tradePending.card.options[0].id);
+    expect(state.decisions.find((decision) => decision.seatId === 'trade')?.playerId).toBe(p2);
+    expect(state.phase).toBe('parliament_decision');
   });
 });
