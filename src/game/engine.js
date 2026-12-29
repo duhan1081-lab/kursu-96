@@ -50,6 +50,149 @@ export const POLICY_DEFS = {
   education: { title: 'Sosyal Politika', options: [{ id: 'saving', label: 'Tasarruf' }, { id: 'balanced', label: 'Dengeli' }, { id: 'invest', label: 'Yatırım' }] },
 };
 
+// Democracy 4 tarzı bakanlık bazlı mikro politika/kurum ayarları.
+export const MICRO_POLICY_DEFS = {
+  treasury: {
+    title: 'Hazine & Ekonomi',
+    policies: [
+      { id: 'tax_rate', title: 'Vergi Oranı', options: [
+        { id: 'low', label: 'Düşük', effects: { gdp: 0.2, support: 1, domesticDebt: 1 }, diligenceDelta: 1, coupPressureDelta: -1 },
+        { id: 'mid', label: 'Orta', effects: { gdp: 0.0, support: 0.0, domesticDebt: 0.0 }, diligenceDelta: 0, coupPressureDelta: 0 },
+        { id: 'high', label: 'Yüksek', effects: { gdp: -0.2, support: -1, domesticDebt: -1, inflation: -0.1 }, diligenceDelta: 1, coupPressureDelta: 1 },
+      ], defaultOptionId: 'mid' },
+      { id: 'interest_policy', title: 'Faiz Politikası', options: [
+        { id: 'loose', label: 'Gevşek', effects: { gdp: 0.2, inflation: 0.4, domesticDebt: 1 }, diligenceDelta: -1, coupPressureDelta: 0 },
+        { id: 'neutral', label: 'Nötr', effects: { inflation: 0.0 }, diligenceDelta: 0, coupPressureDelta: 0 },
+        { id: 'tight', label: 'Sıkı', effects: { inflation: -0.4, gdp: -0.2, domesticDebt: -1 }, diligenceDelta: 1, coupPressureDelta: 0 },
+      ], defaultOptionId: 'neutral' },
+      { id: 'spending', title: 'Kamu Harcaması', options: [
+        { id: 'cut', label: 'Kısık', effects: { domesticDebt: -1, support: -1, social: -1 }, diligenceDelta: 1, coupPressureDelta: 1 },
+        { id: 'balanced', label: 'Dengeli', effects: {}, diligenceDelta: 0, coupPressureDelta: 0 },
+        { id: 'expand', label: 'Geniş', effects: { domesticDebt: 1, support: 1, gdp: 0.1 }, diligenceDelta: -1, coupPressureDelta: -1 },
+      ], defaultOptionId: 'balanced' },
+    ],
+  },
+  trade: {
+    title: 'Ticaret & Sanayi',
+    policies: [
+      { id: 'tariffs', title: 'Gümrük Rejimi', options: [
+        { id: 'open', label: 'Açık', effects: { trade: -0.2, gdp: 0.2, inflation: -0.1 }, diligenceDelta: 0, coupPressureDelta: 0 },
+        { id: 'balanced', label: 'Dengeli', effects: {}, diligenceDelta: 0, coupPressureDelta: 0 },
+        { id: 'protective', label: 'Korumacı', effects: { trade: 0.3, inflation: 0.2, gdp: -0.1 }, diligenceDelta: 1, coupPressureDelta: 0 },
+      ], defaultOptionId: 'balanced' },
+      { id: 'export_support', title: 'İhracat Teşviki', options: [
+        { id: 'low', label: 'Düşük', effects: { domesticDebt: -0.1, trade: -0.1 }, diligenceDelta: 0, coupPressureDelta: 0 },
+        { id: 'mid', label: 'Orta', effects: { trade: 0.2, domesticDebt: 0.1 }, diligenceDelta: 1, coupPressureDelta: 0 },
+        { id: 'high', label: 'Yüksek', effects: { trade: 0.5, domesticDebt: 0.3, gdp: 0.1 }, diligenceDelta: 1, coupPressureDelta: -1 },
+      ], defaultOptionId: 'mid' },
+      { id: 'industry_policy', title: 'Sanayi Politikası', options: [
+        { id: 'market', label: 'Piyasa', effects: { gdp: 0.2, support: -0.1 }, diligenceDelta: 0, coupPressureDelta: 0 },
+        { id: 'mixed', label: 'Karma', effects: { gdp: 0.1, support: 0.1 }, diligenceDelta: 1, coupPressureDelta: 0 },
+        { id: 'state_led', label: 'Devletçi', effects: { support: 0.3, domesticDebt: 0.3, trade: -0.1 }, diligenceDelta: -1, coupPressureDelta: 0 },
+      ], defaultOptionId: 'mixed' },
+    ],
+  },
+  interior: {
+    title: 'İçişleri',
+    policies: [
+      { id: 'security', title: 'Asayiş Sertliği', options: [
+        { id: 'soft', label: 'Yumuşak', effects: { social: 0.3, support: -0.1 }, diligenceDelta: -1, coupPressureDelta: 0 },
+        { id: 'balanced', label: 'Dengeli', effects: {}, diligenceDelta: 0, coupPressureDelta: 0 },
+        { id: 'hard', label: 'Sert', effects: { social: -0.3, support: 0.2 }, diligenceDelta: 1, coupPressureDelta: 1 },
+      ], defaultOptionId: 'balanced' },
+      { id: 'migration', title: 'Göç Politikası', options: [
+        { id: 'open', label: 'Açık', effects: { gdp: 0.1, social: -0.2 }, diligenceDelta: 0, coupPressureDelta: 0 },
+        { id: 'quota', label: 'Kota', effects: { social: 0.1 }, diligenceDelta: 1, coupPressureDelta: 0 },
+        { id: 'strict', label: 'Sıkı', effects: { social: 0.2, gdp: -0.1, support: 0.1 }, diligenceDelta: 0, coupPressureDelta: 0 },
+      ], defaultOptionId: 'quota' },
+      { id: 'police_budget', title: 'Güvenlik Bütçesi', options: [
+        { id: 'low', label: 'Düşük', effects: { domesticDebt: -0.2, social: -0.2 }, diligenceDelta: -1, coupPressureDelta: 0 },
+        { id: 'mid', label: 'Orta', effects: {}, diligenceDelta: 0, coupPressureDelta: 0 },
+        { id: 'high', label: 'Yüksek', effects: { domesticDebt: 0.3, social: 0.2, support: 0.1 }, diligenceDelta: 1, coupPressureDelta: -1 },
+      ], defaultOptionId: 'mid' },
+    ],
+  },
+  foreign: {
+    title: 'Dışişleri',
+    policies: [
+      { id: 'diplomacy_axis', title: 'Diplomasi Ekseni', options: [
+        { id: 'west', label: 'Batı', effects: { externalDebt: -0.2, trade: 0.2 }, diligenceDelta: 0, coupPressureDelta: 0 },
+        { id: 'balanced', label: 'Dengeli', effects: {}, diligenceDelta: 0, coupPressureDelta: 0 },
+        { id: 'multi', label: 'Çok Yönlü', effects: { trade: 0.1, externalDebt: 0.1, support: 0.1 }, diligenceDelta: 1, coupPressureDelta: 0 },
+      ], defaultOptionId: 'balanced' },
+      { id: 'defense_spend', title: 'Savunma Harcaması', options: [
+        { id: 'low', label: 'Düşük', effects: { domesticDebt: -0.2, externalDebt: -0.1 }, diligenceDelta: 0, coupPressureDelta: 1 },
+        { id: 'mid', label: 'Orta', effects: {}, diligenceDelta: 0, coupPressureDelta: 0 },
+        { id: 'high', label: 'Yüksek', effects: { domesticDebt: 0.4, support: 0.1, social: -0.1 }, diligenceDelta: 1, coupPressureDelta: -1 },
+      ], defaultOptionId: 'mid' },
+      { id: 'foreign_aid', title: 'Dış Finansman', options: [
+        { id: 'avoid', label: 'Kaçın', effects: { externalDebt: -0.3, gdp: -0.1 }, diligenceDelta: 1, coupPressureDelta: 0 },
+        { id: 'limited', label: 'Sınırlı', effects: {}, diligenceDelta: 0, coupPressureDelta: 0 },
+        { id: 'seek', label: 'Ara', effects: { externalDebt: 0.4, gdp: 0.2, support: -0.1 }, diligenceDelta: -1, coupPressureDelta: 0 },
+      ], defaultOptionId: 'limited' },
+    ],
+  },
+  education: {
+    title: 'Eğitim & Sosyal',
+    policies: [
+      { id: 'school_investment', title: 'Okul Yatırımı', options: [
+        { id: 'low', label: 'Düşük', effects: { domesticDebt: -0.2, education: -0.2 }, diligenceDelta: -1, coupPressureDelta: 0 },
+        { id: 'mid', label: 'Orta', effects: { education: 0.2 }, diligenceDelta: 0, coupPressureDelta: 0 },
+        { id: 'high', label: 'Yüksek', effects: { education: 0.5, domesticDebt: 0.3, support: 0.1 }, diligenceDelta: 1, coupPressureDelta: -1 },
+      ], defaultOptionId: 'mid' },
+      { id: 'social_aid', title: 'Sosyal Yardım', options: [
+        { id: 'narrow', label: 'Dar', effects: { domesticDebt: -0.2, support: -0.3, social: -0.2 }, diligenceDelta: 0, coupPressureDelta: 1 },
+        { id: 'targeted', label: 'Hedefli', effects: { support: 0.1 }, diligenceDelta: 1, coupPressureDelta: 0 },
+        { id: 'wide', label: 'Geniş', effects: { domesticDebt: 0.4, support: 0.4, social: 0.2 }, diligenceDelta: -1, coupPressureDelta: -1 },
+      ], defaultOptionId: 'targeted' },
+      { id: 'health_access', title: 'Sağlık Erişimi', options: [
+        { id: 'limited', label: 'Sınırlı', effects: { domesticDebt: -0.1, social: -0.2 }, diligenceDelta: 0, coupPressureDelta: 0 },
+        { id: 'basic', label: 'Temel', effects: { social: 0.1 }, diligenceDelta: 0, coupPressureDelta: 0 },
+        { id: 'universal', label: 'Geniş', effects: { social: 0.4, domesticDebt: 0.3, support: 0.2 }, diligenceDelta: 1, coupPressureDelta: -1 },
+      ], defaultOptionId: 'basic' },
+    ],
+  },
+};
+
+export function getMicroPolicyDefs(seatId) {
+  return MICRO_POLICY_DEFS[seatId] ?? null;
+}
+
+export function defaultMicroPolicies() {
+  const out = {};
+  for (const [seatId, def] of Object.entries(MICRO_POLICY_DEFS)) {
+    out[seatId] = {};
+    for (const policy of def.policies || []) {
+      out[seatId][policy.id] = policy.defaultOptionId ?? policy.options?.[0]?.id ?? null;
+    }
+  }
+  return out;
+}
+
+export function ensureMicroPolicies(state) {
+  const base = defaultMicroPolicies();
+  const existing = state?.microPolicies && typeof state.microPolicies === 'object' ? state.microPolicies : {};
+  state.microPolicies = {};
+  for (const [seatId, policies] of Object.entries(base)) {
+    const existingSeat = existing[seatId] && typeof existing[seatId] === 'object' ? existing[seatId] : {};
+    state.microPolicies[seatId] = {};
+    const def = MICRO_POLICY_DEFS[seatId];
+    for (const policy of def.policies || []) {
+      const allowed = policy.options.map((o) => o.id);
+      const val = existingSeat[policy.id];
+      state.microPolicies[seatId][policy.id] = allowed.includes(val) ? val : policies[policy.id];
+    }
+  }
+  return state.microPolicies;
+}
+
+export function getMicroPolicyOption(seatId, policyId, optionId) {
+  const def = MICRO_POLICY_DEFS[seatId];
+  const policy = def?.policies?.find((p) => p.id === policyId);
+  if (!policy) return null;
+  return policy.options.find((o) => o.id === optionId) ?? null;
+}
+
 export function defaultPolicySettings() {
   return { treasury: 'balanced', trade: 'balanced', interior: 'balanced', foreign: 'balanced', education: 'balanced' };
 }
@@ -121,6 +264,8 @@ function clone(state) {
     if (next.lastPendingApplied === undefined) next.lastPendingApplied = [];
     if (!next.seatLoyalty || typeof next.seatLoyalty !== 'object') next.seatLoyalty = defaultSeatLoyalty();
     if (!next.voterGroups || typeof next.voterGroups !== 'object') next.voterGroups = defaultVoterGroups();
+    ensurePolicySettings(next);
+    ensureMicroPolicies(next);
     ensureDeckState(next);
     ensureMinisterMetrics(next);
     ensureCoupPressure(next);
@@ -427,6 +572,7 @@ export function normalizeGameState(state) {
   ensureVoterGroups(state);
   ensureBudgetState(state);
   ensurePolicySettings(state);
+  ensureMicroPolicies(state);
   ensurePromises(state);
   ensureMinisterMetrics(state);
   ensureCoupPressure(state);
@@ -653,6 +799,7 @@ function startYear(next, year) {
   ensureSeatLoyalty(next);
   ensureVoterGroups(next);
   ensurePolicySettings(next);
+  ensureMicroPolicies(next);
   ensurePromises(next);
   next.budget = defaultBudgetPlan(year);
   next.fogOfWar = defaultFogOfWar(year);
@@ -733,6 +880,7 @@ export function createGame({ countryId = 'tr', playerNames = [], playerCount = 6
     voterGroups: defaultVoterGroups(),
     budget: defaultBudgetPlan(1),
     policySettings: defaultPolicySettings(),
+    microPolicies: defaultMicroPolicies(),
     promises: [],
     ministerMetrics: defaultMinisterMetrics(),
     fogOfWar: defaultFogOfWar(1),
@@ -882,6 +1030,114 @@ export function setPolicySetting(state, seatId, optionId, actorId = null) {
   next.policySettings[seatId] = optionId;
   pushLog(next, `${SEAT_MAP[seatId].title} politikası: ${def.options.find((o)=>o.id===optionId).label}.`, 'info');
   return next;
+}
+
+function microPolicyPhaseAllowed(state) {
+  if (!state || state.phase === 'collapsed' || state.phase === 'coup_crisis') return false;
+  if (String(state.phase || '').startsWith('election')) return false;
+  if (state.phase === 'parliament_budget') return true;
+  // Çeyrek akışında (çeyrek çözümlenmemişken) ayar değişebilir.
+  const q = state.quarterSession;
+  if (q && !q.resolved) return true;
+  return false;
+}
+
+export function setMicroPolicy(state, actorId, seatId, policyId, optionId) {
+  if (!state || state.phase === 'collapsed') fail('Hükümet düştüğü için politika ayarlanamaz.');
+  if (!actorId) fail('Politika ayarı için oyuncu kimliği gerekli.');
+  const def = MICRO_POLICY_DEFS[seatId];
+  if (!def) fail('Geçersiz bakanlık.');
+  const policy = def.policies.find((p) => p.id === policyId);
+  if (!policy) fail('Geçersiz mikro politika.');
+  const option = policy.options.find((o) => o.id === optionId);
+  if (!option) fail('Geçersiz politika seçeneği.');
+  if (actorId) requireSeatActor(state, seatId, actorId, 'Bu ayarı sadece ilgili bakan değiştirebilir.');
+  if (!microPolicyPhaseAllowed(state)) fail('Bu aşamada mikro politika değiştirilemez.');
+
+  const next = clone(state);
+  ensureMicroPolicies(next);
+  ensureMinisterMetrics(next);
+  ensureCoupPressure(next);
+  ensureFogOfWar(next);
+
+  const before = next.microPolicies?.[seatId]?.[policyId] ?? null;
+  if (before === optionId) return next;
+  const beforeOption = policy.options.find((o) => o.id === before) ?? null;
+
+  next.microPolicies[seatId][policyId] = optionId;
+
+  // Çapraz etki: küçük makro delta (önceki seçeneğin tersi + yeni seçenek).
+  const deltaEffects = {};
+  for (const [k, v] of Object.entries(beforeOption?.effects || {})) deltaEffects[k] = (deltaEffects[k] ?? 0) - Number(v || 0);
+  for (const [k, v] of Object.entries(option.effects || {})) deltaEffects[k] = (deltaEffects[k] ?? 0) + Number(v || 0);
+  const cleaned = Object.fromEntries(Object.entries(deltaEffects).map(([k,v]) => [k, Math.round(v * 10) / 10]).filter(([, v]) => Math.abs(v) > 0.0001));
+  if (Object.keys(cleaned).length > 0) {
+    applyOutcome(next, { effects: cleaned, baraj: 0 });
+    applyVoterGroupDelta(next, computeVoterGroupDelta({ effects: cleaned, baraj: 0, aligned: false, tags: ['micro_policy'] }), `Mikro politika: ${policy.title}`);
+  }
+
+  const diligenceDelta = (Number(option.diligenceDelta || 0) - Number(beforeOption?.diligenceDelta || 0));
+  if (diligenceDelta !== 0 && next.ministerMetrics?.[seatId]) {
+    const metrics = next.ministerMetrics[seatId];
+    metrics.diligenceBoost = Math.max(-20, Math.min(40, Math.round(((Number(metrics.diligenceBoost) || 0) + diligenceDelta) * 10) / 10));
+    metrics.diligence = clampPercent(metrics.diligence + diligenceDelta);
+  }
+  const coupDelta = (Number(option.coupPressureDelta || 0) - Number(beforeOption?.coupPressureDelta || 0));
+  if (coupDelta !== 0) {
+    next.coupPressure[seatId] = Math.max(0, (Number(next.coupPressure?.[seatId]) || 0) + coupDelta);
+  }
+
+  recordHiddenChoice(next, {
+    source: 'micro_policy',
+    seatId,
+    playerId: actorId,
+    actorSeatId: seatId,
+    choiceId: `${policyId}:${optionId}`,
+    label: `${policy.title}: ${option.label}`,
+    detail: `${SEAT_MAP[seatId]?.short ?? seatId} mikro politika ayarı`,
+  });
+
+  refreshMinisterMetrics(next);
+  pushLog(next, `Bir bakanlık mikro politika ayarını güncelledi (detay yıl sonunda açıklanacak).`, 'info', { playerId: actorId, seatId });
+  if (checkCollapse(next, "Mikro politika ayarı İktidar Barajı'nı tüketti")) return next;
+  return next;
+}
+
+export function summarizeMicroPolicies(state, seatId = null) {
+  ensureMicroPolicies(state);
+  const seatIds = seatId ? [seatId] : Object.keys(MICRO_POLICY_DEFS);
+  const parts = [];
+  for (const sid of seatIds) {
+    const def = MICRO_POLICY_DEFS[sid];
+    if (!def) continue;
+    const items = (def.policies || []).map((policy) => {
+      const selected = state.microPolicies?.[sid]?.[policy.id] ?? policy.defaultOptionId;
+      const opt = policy.options.find((o) => o.id === selected);
+      return opt ? `${policy.title}: ${opt.label}` : null;
+    }).filter(Boolean);
+    if (items.length) parts.push(`${def.title}: ${items.join(', ')}`);
+  }
+  return parts.join(' | ').slice(0, 500);
+}
+
+export function getMicroPoliciesView(state, viewerId = null) {
+  ensureMicroPolicies(state);
+  const out = {};
+  for (const [seatId, def] of Object.entries(MICRO_POLICY_DEFS)) {
+    const visible = !viewerId || canPlayerActForSeat(state, seatId, viewerId) || state?.maskedFor === viewerId && false;
+    out[seatId] = {
+      seatId,
+      title: def.title,
+      visible: !viewerId || canPlayerActForSeat(state, seatId, viewerId),
+      policies: (def.policies || []).map((policy) => ({
+        id: policy.id,
+        title: policy.title,
+        selectedOptionId: (!viewerId || canPlayerActForSeat(state, seatId, viewerId)) ? (state.microPolicies?.[seatId]?.[policy.id] ?? policy.defaultOptionId) : null,
+        options: policy.options.map((o) => ({ id: o.id, label: o.label })),
+      })),
+    };
+  }
+  return out;
 }
 
 export function chooseDirective(state, directiveId, actorId = null) {
@@ -2811,6 +3067,9 @@ export function getPlayerVisibleState(state, viewerId = null) {
       if (text.startsWith('Politika yazısı ') && !ownPolicyLog) {
         return { ...entry, text: 'Bir bakan gizli politika metni kaydetti (yıl sonunda açıklanacak).', hidden: true };
       }
+      if (text.includes('mikro politika ayarını güncelledi') && !ownByMeta) {
+        return { ...entry, text: 'Bir bakanlık gizli mikro politika ayarı değiştirdi (yıl sonunda açıklanacak).', hidden: true };
+      }
       return entry;
     });
   }
@@ -2825,6 +3084,20 @@ export function getPlayerVisibleState(state, viewerId = null) {
         ? allocations
         : Object.fromEntries(Object.keys(allocations).map((seatId) => [seatId, { ...allocations[seatId], level: 'normal', note: '', hidden: true }])),
     };
+  }
+
+  if (view.policySettings && typeof view.policySettings === 'object') {
+    view.policySettings = Object.fromEntries(
+      Object.entries(view.policySettings).map(([seatId, val]) => [seatId, viewerSeats.has(seatId) ? val : null])
+    );
+  }
+  if (view.microPolicies && typeof view.microPolicies === 'object') {
+    view.microPolicies = Object.fromEntries(
+      Object.entries(view.microPolicies).map(([seatId, policies]) => [
+        seatId,
+        viewerSeats.has(seatId) ? structuredClone(policies) : Object.fromEntries(Object.keys(policies || {}).map((k) => [k, null])),
+      ])
+    );
   }
   if (view.quarterSession) {
     const fullCabinetStatus = getQuarterCabinetStatus(view);
@@ -3506,6 +3779,7 @@ export async function submitPolicyTextAsync(state, actorId, text, { aiHook = nul
     playerId: actorId,
     playerName: player.name,
     seatTitle: SEAT_MAP[seatId]?.title ?? seatId,
+    microPolicySummary: summarizeMicroPolicies(state, seatId),
     kind: 'policy_submit',
   });
   return applyPolicyTextSubmission(state, actorId, clean, evaluated);
@@ -3623,6 +3897,7 @@ export async function resolveQuarterAsync(state, { aiHook = null } = {}) {
           playerId,
           playerName: player.name,
           seatTitle: SEAT_MAP[baseSeatId]?.title ?? baseSeatId,
+          microPolicySummary: summarizeMicroPolicies(state, baseSeatId),
           kind: 'quarter_package',
         });
         evaluatedList.forEach((evaluated, index) => precomputed.set(`${playerId}:${index}`, evaluated));
@@ -3635,6 +3910,7 @@ export async function resolveQuarterAsync(state, { aiHook = null } = {}) {
               playerId,
               playerName: player.name,
               seatTitle: SEAT_MAP[seatId]?.title ?? seatId,
+              microPolicySummary: summarizeMicroPolicies(state, seatId),
               kind: 'quarter_policy',
             });
             precomputed.set(`${playerId}:${index}`, evaluated);

@@ -34,6 +34,10 @@ import {
   getPlayerVisibleState,
   getQuarterProgress,
   getQuarterView,
+  setMicroPolicy,
+  getMicroPoliciesView,
+  summarizeMicroPolicies,
+  MICRO_POLICY_DEFS,
   normalizeGameState,
   refreshMinisterMetrics,
   resolveBudget,
@@ -2439,6 +2443,74 @@ describe('Kart destesi karıştırma ve darbe eşiği', () => {
     // Çatışma yoksa baskı azalır ve darbe tetiklenmez.
     expect(next.phase).not.toBe('coup_crisis');
     expect(next.coupPressure.treasury).toBeLessThan(10);
+  });
+});
+
+describe('Mikro politikalar (Democracy 4 tarzı)', () => {
+  it('her bakanlık kendi mikro politikalarını değiştirir; başkası değiştiremez', () => {
+    let state = makeGame('de', 6);
+    expect(state.microPolicies.treasury.tax_rate).toBe('mid');
+    const presidentId = state.seats.president;
+    const treasuryId = state.seats.treasury;
+    const tradeId = state.seats.trade;
+
+    expect(() => setMicroPolicy(state, tradeId, 'treasury', 'tax_rate', 'high')).toThrow(/sadece ilgili bakan/);
+
+    state = setMicroPolicy(state, treasuryId, 'treasury', 'tax_rate', 'high');
+    expect(state.microPolicies.treasury.tax_rate).toBe('high');
+    // Diğer bakanlık etkilenmez
+    expect(state.microPolicies.trade.tariffs).toBe(MICRO_POLICY_DEFS.trade.policies[0].defaultOptionId);
+
+    // Cumhurbaşkanı da sadece kendi koltuğu için değil, bakanlık koltuğunu yönetemez
+    expect(() => setMicroPolicy(state, presidentId, 'trade', 'tariffs', 'open')).toThrow(/sadece ilgili bakan/);
+  });
+
+  it('mikro politika değişikliği makro göstergelere, diligence ve coupPressure etkisi yapar', () => {
+    let state = makeGame('de', 6);
+    state.phase = 'parliament_budget';
+    const treasuryId = state.seats.treasury;
+    const beforeGdp = state.indicators.gdp;
+    const beforeInflation = state.indicators.inflation;
+    const beforeDiligence = state.ministerMetrics.treasury.diligence;
+    const beforePressure = state.coupPressure.treasury;
+
+    state = setMicroPolicy(state, treasuryId, 'treasury', 'tax_rate', 'high');
+    // yüksek vergi: gdp/enflasyon makro etkilenir, diligence ve coupPressure güncellenir
+    expect(state.indicators.gdp).toBeLessThan(beforeGdp);
+    expect(state.indicators.inflation).toBeLessThan(beforeInflation);
+    expect(state.ministerMetrics.treasury.diligence).not.toBe(beforeDiligence);
+    expect(state.coupPressure.treasury).not.toBe(beforePressure);
+  });
+
+  it('mikro politika ayarları fog-of-war ile maskelenir ve yıl sonuna kadar gizli kalır', () => {
+    let state = makeGame('de', 6);
+    state.phase = 'parliament_budget';
+    const treasuryId = state.seats.treasury;
+    const tradeId = state.seats.trade;
+    state = setMicroPolicy(state, treasuryId, 'treasury', 'interest_policy', 'tight');
+
+    const maskedForTrade = getPlayerVisibleState(state, tradeId);
+    expect(maskedForTrade.microPolicies.treasury.interest_policy).toBeNull();
+    expect(maskedForTrade.microPolicies.trade.tariffs).toBe(state.microPolicies.trade.tariffs);
+
+    const logTexts = maskedForTrade.log.map((e) => e.text).join(' | ');
+    expect(logTexts).toContain('Bir bakanlık gizli mikro politika ayarı değiştirdi');
+    expect(logTexts).not.toContain('Hazine');
+  });
+
+  it('AI politika paketi mikro politika özetini taşır (fallback bozulmaz)', async () => {
+    let state = makeGame('de', 6);
+    state = satisfyQuarter(state);
+    const calls = [];
+    const aiHook = async (ctx) => {
+      calls.push(ctx);
+      return { effects: { inflation: -0.1, gdp: 0.1, budget: 0.1, publicSupport: 0.1, loyalty: 0, diligence: 1 }, baraj: 0, note: 'ok' };
+    };
+    aiHook.packageMode = true;
+    const resolved = await resolveQuarterAsync(state, { aiHook });
+    expect(calls.length).toBeGreaterThan(0);
+    expect(calls.some((c) => String(c.microPolicySummary || '').includes('Hazine'))).toBe(true);
+    expect(resolved.quarterSession.resolved).toBe(true);
   });
 });
 

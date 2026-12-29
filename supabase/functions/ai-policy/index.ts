@@ -225,11 +225,13 @@ function buildPolicyPrompt(body: Record<string, unknown>, texts: string[], count
   const quarter = Number.isFinite(Number(body.quarter)) ? Number(body.quarter) : 1;
   const textLines = texts.map((text, index) => `${index + 1}. ${text}`).join('\n');
 
+  const microPolicySummary = safeString(body.microPolicySummary, 500);
   return [
     `ÜLKE ÖZETİ: ${countrySummary}`,
     `DÖNEM: ${year}. yıl, ${quarter}. çeyrek`,
     `BAKANLIK: ${seatTitle}`,
     `OYUNCU: ${playerName}`,
+    microPolicySummary ? `MİKRO POLİTİKA AYARLARI: ${microPolicySummary}` : '',
     'POLİTİKA METİNLERİ:',
     textLines,
     '',
@@ -243,7 +245,7 @@ function buildPolicyPrompt(body: Record<string, unknown>, texts: string[], count
     '- diligence: ilgili bakanın çalışkanlık değişimi (-10 ile 10 arası).',
     '- sentence: Türkçe, en fazla 160 karakterlik kısa gazete/sonuç cümlesi.',
     '- Metinler kısa veya genel ise etkileri sıfıra yakın tut; somut ve tutarlı politikalarda daha belirgin etki ver.',
-  ].join('\n');
+  ].filter(Boolean).join('\n');
 }
 
 function buildAdvisorSystemPrompt(): string {

@@ -399,6 +399,7 @@ export function buildPolicyAiPayload(input = {}) {
     seatId,
     seatTitle: input.seatTitle || SEAT_MAP[seatId]?.title || seatId || null,
     playerName: input.playerName || null,
+    microPolicySummary: String(input.microPolicySummary || '').trim().slice(0, 500) || null,
     year,
     quarter,
     powerThreshold,
