@@ -378,7 +378,7 @@ export default function SetupScreen({ onStart, onStartLobby, initialSetup, onOpe
 
             <div className="mt-4 border-t-2 border-dashed border-ink/30 pt-3">
               <div className="mb-3 flex items-center justify-between gap-2 text-xs font-semibold text-ink/70">
-                <span>{country.name} • {TERM_YEARS} yasama yılı • {ai.configured ? 'Gemini açık' : 'AI yedek şablonlarda'}</span>
+                <span>{country.name} • {TERM_YEARS} yasama yılı • {ai.configured ? 'AI Edge açık' : 'AI yedek şablonlarda'}</span>
                 <span className="font-crt text-base">1 oy = 1 koltuk ağırlığı</span>
               </div>
               <div className="mb-3 border-2 border-ink/25 bg-[#f7f0df] p-3">

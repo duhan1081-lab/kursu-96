@@ -1,71 +1,49 @@
 import { COUNTRY_MAP, COUNTRIES } from '../data/countries';
 import { INDICATORS, formatIndicatorValue } from '../data/indicators';
+import { SEAT_MAP } from '../data/seats';
 import { locative } from '../utils/turkish';
 
-const env = (typeof import.meta !== 'undefined' && import.meta.env) || {};
-const GEMINI_MODEL = env.VITE_GEMINI_MODEL || 'gemini-2.5-flash';
-const API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
+export const POLICY_AI_TIMEOUT_MS = 12000;
 
-export function getGeminiKey() {
-  return (env.VITE_GEMINI_API_KEY || '').trim();
+function readRuntimeEnv() {
+  return (typeof import.meta !== 'undefined' && import.meta.env) || {};
 }
 
-export function aiStatus() {
+export function getSupabaseEdgeUrl() {
+  return String(readRuntimeEnv().VITE_SUPABASE_URL || '').trim().replace(/\/+$/, '');
+}
+
+export function getSupabaseEdgeKey() {
+  return String(readRuntimeEnv().VITE_SUPABASE_ANON_KEY || '').trim();
+}
+
+export function isPolicyAiConfigured() {
+  return Boolean(getSupabaseEdgeUrl());
+}
+
+export function policyAiStatus() {
+  const configured = isPolicyAiConfigured();
   return {
-    configured: Boolean(getGeminiKey()),
-    model: GEMINI_MODEL,
-    label: getGeminiKey() ? `Gemini bağlı (${GEMINI_MODEL})` : 'Yedek şablonlar',
+    configured,
+    provider: 'supabase-edge',
+    label: configured ? 'Supabase AI politika Edge Function bağlı' : 'Yerel kural tabanlı motor',
+  };
+}
+
+// AI Danışman ve asgari ücret yorumu da Edge Function üzerinden çalışır.
+// Tarayıcıda hiçbir AI sağlayıcı API anahtarı tutulmaz.
+export function aiStatus() {
+  const configured = isPolicyAiConfigured();
+  return {
+    configured,
+    model: 'ai-policy',
+    provider: 'supabase-edge',
+    label: configured ? 'Supabase AI Edge bağlı' : 'Yedek şablonlar',
   };
 }
 
 function indicatorLines(indicators) {
   return INDICATORS.map((meta) => `${meta.label}: ${formatIndicatorValue(meta.key, indicators[meta.key])}`).join(', ');
-}
-
-async function callGemini({ system, prompt, temperature = 0.9 }) {
-  const apiKey = getGeminiKey();
-  if (!apiKey) throw new Error('NO_API_KEY');
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 25000);
-  try {
-    const response = await fetch(`${API_BASE}/${encodeURIComponent(GEMINI_MODEL)}:generateContent?key=${encodeURIComponent(apiKey)}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal: controller.signal,
-      body: JSON.stringify({
-        system_instruction: { parts: [{ text: system }] },
-        contents: [{ role: 'user', parts: [{ text: prompt }] }],
-        generationConfig: {
-          temperature,
-          responseMimeType: 'application/json',
-          maxOutputTokens: 900,
-        },
-      }),
-    });
-    if (!response.ok) {
-      let detail = '';
-      try {
-        const errorBody = await response.json();
-        detail = errorBody?.error?.message || '';
-      } catch {
-        detail = '';
-      }
-      throw new Error(detail ? `GEMINI_HTTP_${response.status}: ${detail}` : `GEMINI_HTTP_${response.status}`);
-    }
-    const data = await response.json();
-    const text = data?.candidates?.[0]?.content?.parts?.map((part) => part.text || '').join('') || '';
-    const cleaned = text.replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/i, '').trim();
-    try {
-      return JSON.parse(cleaned);
-    } catch {
-      const start = cleaned.indexOf('{');
-      const end = cleaned.lastIndexOf('}');
-      if (start >= 0 && end > start) return JSON.parse(cleaned.slice(start, end + 1));
-      throw new Error('GEMINI_BAD_JSON');
-    }
-  } finally {
-    clearTimeout(timeout);
-  }
 }
 
 function cleanList(value, fallback = []) {
@@ -193,42 +171,47 @@ export function pickFallbackPolicy({ countryId = 'tr', indicators = {}, powerThr
 export async function proposePolicy({ countryId, indicators, powerThreshold, year, hint = '', presidentName = 'Cumhurbaşkanı' }) {
   const country = COUNTRY_MAP[countryId] ?? COUNTRIES[0];
   const fallback = pickFallbackPolicy({ countryId, indicators, powerThreshold, hint, year });
-  if (!getGeminiKey()) return fallback;
+  if (!isPolicyAiConfigured()) return fallback;
 
-  const system =
-    'Sen KÜRSÜ 96 adlı retro siyaset simülasyonunun hicivli ama tutarlı politika danışmanısın. ' +
-    '1990’lar gazete köşe yazarı üslubuyla, kısa ve vurucu Türkçe yazarsın. Gerçek kişileri veya kurumları hedef alma; ' +
-    'nefret, şiddet veya ayrımcılık içermeyen, kurgusal ve oynanabilir fikirler üret. Yalnızca geçerli JSON döndür.';
-  const prompt = `ÜLKE: ${country.name} (${country.capital}) — Ulusal özellik: ${country.trait.name}: ${country.trait.desc}
-YIL: ${year}. yasama yılı. İktidar Barajı: ${Math.round(powerThreshold)}/100. Cumhurbaşkanı: ${presidentName}.
-GÖSTERGELER: ${indicatorLines(indicators)}.
-${hint ? `OYUNCUNUN İPUCU/FİKRİ: “${hint}”. Bu fikri başlık olarak kullan veya oynanabilir bir politika önerisine dönüştür.` : 'Serbest, yaratıcı ve göstergelere göre mantıklı bir politika önerisi tasarla. "Kolonya vergisi" gibi beklenmedik ama düşündürücü olabilir.'}
+  const countrySummary = [
+    `${country.name} (${country.capital})`,
+    `Ulusal özellik: ${country.trait.name}: ${country.trait.desc}`,
+    `${year}. yasama yılı`,
+    `İktidar Barajı: ${Math.round(powerThreshold)}/100`,
+    `Cumhurbaşkanı: ${presidentName}`,
+    `Göstergeler: ${indicatorLines(indicators)}`,
+  ]
+    .filter(Boolean)
+    .join(' | ');
 
-Şu şemayla SADECE JSON döndür:
-{"title":"En fazla 6 kelimelik politika adı","summary":"2-3 cümlelik açıklama","mechanics":"Oyun içinde nasıl işleyeceğine dair 1 cümle","effects":["Etki 1 (tahmini)","Etki 2 (tahmini)"],"risks":["Risk 1","Risk 2"],"flavor":"Gazete kupürü gibi tek cümlelik alıntı"}`;
+  const edgeResult = await requestAdvisorEvaluation({
+    country: {
+      id: country.id,
+      name: country.name,
+      capital: country.capital,
+      trait: country.trait.name,
+      traitDesc: country.trait.desc,
+    },
+    countrySummary,
+    year,
+    powerThreshold,
+    presidentName,
+    hint: hint.trim(),
+    indicators,
+  });
 
-  try {
-    const data = await callGemini({ system, prompt, temperature: 0.95 });
-    const title = String(data?.title || '').trim().slice(0, 70);
-    const summary = String(data?.summary || '').trim();
-    if (!title || !summary) throw new Error('GEMINI_EMPTY_RESPONSE');
+  if (edgeResult) {
     return {
-      title,
-      summary,
-      mechanics: String(data?.mechanics || '').trim() || 'Meclis kulisinde bir sonraki adım için bakanlıklara havale edilmeli.',
-      effects: cleanList(data?.effects, fallback.effects),
-      risks: cleanList(data?.risks, fallback.risks),
-      flavor: String(data?.flavor || '').trim(),
-      source: 'gemini',
-      model: GEMINI_MODEL,
+      ...edgeResult,
       hintUsed: hint.trim(),
-    };
-  } catch (error) {
-    return {
-      ...fallback,
-      fallbackReason: error?.name === 'AbortError' ? 'Gemini zaman aşımına uğradı.' : `Gemini yanıtı alınamadı (${String(error?.message || 'bilinmeyen hata').slice(0, 90)}).`,
+      source: 'supabase-edge',
+      model: edgeResult.model || 'ai-policy',
     };
   }
+  return {
+    ...fallback,
+    fallbackReason: 'AI Edge yanıtı alınamadı; yedek şablon kullanıldı.',
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -277,35 +260,251 @@ export async function commentOnMinimumWage({ countryId, indicators, offer, defau
   const country = COUNTRY_MAP[countryId] ?? COUNTRIES[0];
   const base = defaultValue ?? country.minWage.defaultValue;
   const fallback = pickFallbackMinimumWage({ countryId, indicators, offer, defaultValue: base });
-  if (!getGeminiKey()) return fallback;
+  if (!isPolicyAiConfigured()) return fallback;
 
-  const system =
-    'Sen bağımsız bir asgari ücret komisyonunun tarafsız sekretaryasısın. Kısa, veri odaklı ve hicivli olmayan bir Türkçe yorum yazıyorsun. ' +
-    'Gerçek kişi veya kurumları suçlama. Yalnızca geçerli JSON döndür.';
-  const prompt = `${country.name} — ${year}. yıl asgari ücret görüşmesi.
-Mevcut/eski ücret: ${base} ${country.minWage.unit}. Teklif edilen: ${fallback.offer} ${country.minWage.unit}. (Nominal değişim: ${fallback.nominalChange}%, enflasyon: ${Number(indicators.inflation ?? 0).toFixed(1)}%, reel değişim: ${fallback.realChange}%)
-GÖSTERGELER: ${indicatorLines(indicators)}. İktidar Barajı etkisi için sosyal huzur ve halk desteğini de dikkate al.
+  const countrySummary = [
+    `${country.name} (${country.capital})`,
+    `Ulusal özellik: ${country.trait.name}: ${country.trait.desc}`,
+    `${year}. yıl`,
+    `Göstergeler: ${indicatorLines(indicators)}`,
+  ]
+    .filter(Boolean)
+    .join(' | ');
 
-Şu şemayla SADECE JSON döndür:
-{"headline":"En fazla 7 kelimelik komisyon manşeti","comment":"2-3 cümlelik komisyon yorumu; rakamları yorumla","recommendation":"1 cümlelik politika önerisi"}`;
+  const edgeResult = await requestWageEvaluation({
+    country: {
+      id: country.id,
+      name: country.name,
+      capital: country.capital,
+      trait: country.trait.name,
+      traitDesc: country.trait.desc,
+    },
+    countrySummary,
+    year,
+    unit: country.minWage.unit,
+    base,
+    offer: fallback.offer,
+    nominalChange: fallback.nominalChange,
+    realChange: fallback.realChange,
+    indicators,
+  });
 
-  try {
-    const data = await callGemini({ system, prompt, temperature: 0.65 });
-    const headline = String(data?.headline || '').trim().slice(0, 80);
-    const comment = String(data?.comment || '').trim();
-    if (!headline || !comment) throw new Error('GEMINI_EMPTY_RESPONSE');
+  if (edgeResult) {
     return {
       ...fallback,
-      headline,
-      comment,
-      recommendation: String(data?.recommendation || '').trim() || fallback.recommendation,
-      source: 'gemini',
-      model: GEMINI_MODEL,
-    };
-  } catch (error) {
-    return {
-      ...fallback,
-      fallbackReason: error?.name === 'AbortError' ? 'Gemini zaman aşımına uğradı.' : `Gemini yanıtı alınamadı (${String(error?.message || 'bilinmeyen hata').slice(0, 90)}).`,
+      headline: edgeResult.headline,
+      comment: edgeResult.comment,
+      recommendation: edgeResult.recommendation,
+      source: 'supabase-edge',
+      model: edgeResult.model || 'ai-policy',
     };
   }
+  return {
+    ...fallback,
+    fallbackReason: 'AI Edge yanıtı alınamadı; yedek şablon kullanıldı.',
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 3) AI Edge Function istemcisi (Supabase: ai-policy)
+// ---------------------------------------------------------------------------
+// API anahtarı yalnızca Supabase secrets içinde tutulur (GEMINI_API_KEY /
+// OPENAI_API_KEY); tarayıcı sadece VITE_SUPABASE_URL adresini bilir.
+
+const POLICY_EDGE_FIELDS = ['inflation', 'gdp', 'budget', 'publicSupport', 'loyalty', 'diligence'];
+
+/**
+ * Edge Function `ai-policy` için ortak istek katmanı. Yapılandırma yoksa,
+ * zaman aşımı olursa, HTTP hatası veya bozuk JSON gelirse sessizce null döner.
+ */
+export async function requestAiEdge(payload, { timeoutMs = POLICY_AI_TIMEOUT_MS } = {}) {
+  const baseUrl = getSupabaseEdgeUrl();
+  if (!baseUrl) return null;
+  const safeTimeout = Math.max(1, Number(timeoutMs) || POLICY_AI_TIMEOUT_MS);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), safeTimeout);
+  try {
+    const headers = { 'Content-Type': 'application/json' };
+    const anonKey = getSupabaseEdgeKey();
+    if (anonKey) headers.Authorization = `Bearer ${anonKey}`;
+    const response = await fetch(`${baseUrl}/functions/v1/ai-policy`, {
+      method: 'POST',
+      headers,
+      signal: controller.signal,
+      body: JSON.stringify(payload),
+    });
+    if (!response || !response.ok) return null;
+    let data;
+    try {
+      data = await response.json();
+    } catch {
+      return null;
+    }
+    if (!data || typeof data !== 'object' || Array.isArray(data) || data.error) return null;
+    return data;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function sanitizePolicyTexts(input = {}) {
+  const raw = Array.isArray(input.texts)
+    ? input.texts
+    : Array.isArray(input.policyTexts)
+      ? input.policyTexts
+      : typeof input.text === 'string'
+        ? [input.text]
+        : [];
+  return raw
+    .map((item) => String(item ?? '').trim().slice(0, 600))
+    .filter(Boolean)
+    .slice(0, 3);
+}
+
+function summarizeIndicators(indicators = {}) {
+  return INDICATORS.map((meta) => {
+    const value = Number(indicators?.[meta.key]);
+    return Number.isFinite(value) ? `${meta.label}: ${formatIndicatorValue(meta.key, value)}` : null;
+  })
+    .filter(Boolean)
+    .join(', ');
+}
+
+export function buildPolicyAiPayload(input = {}) {
+  const country = COUNTRY_MAP[input.countryId] ?? COUNTRIES[0];
+  const texts = sanitizePolicyTexts(input);
+  const year = Number.isFinite(Number(input.year)) ? Number(input.year) : 1;
+  const quarter = Number.isFinite(Number(input.quarter)) ? Number(input.quarter) : 1;
+  const powerThreshold = Number.isFinite(Number(input.powerThreshold))
+    ? Math.round(Number(input.powerThreshold) * 10) / 10
+    : 0;
+  const indicators = {};
+  for (const meta of INDICATORS) {
+    const value = Number(input.indicators?.[meta.key]);
+    if (Number.isFinite(value)) indicators[meta.key] = value;
+  }
+  const countrySummary = [
+    `${country.name} (${country.capital})`,
+    `${year}. yıl, ${quarter}. çeyrek`,
+    `İktidar Barajı: ${powerThreshold}/100`,
+    summarizeIndicators(indicators),
+  ]
+    .filter(Boolean)
+    .join(' | ');
+  const seatId = input.seatId || null;
+  return {
+    mode: 'policy',
+    seatId,
+    seatTitle: input.seatTitle || SEAT_MAP[seatId]?.title || seatId || null,
+    playerName: input.playerName || null,
+    year,
+    quarter,
+    powerThreshold,
+    indicators,
+    texts,
+    country: {
+      id: country.id,
+      name: country.name,
+      capital: country.capital,
+      trait: country.trait?.name || '',
+      traitDesc: country.trait?.desc || '',
+    },
+    countrySummary,
+  };
+}
+
+export function normalizePolicyEdgeResponse(data) {
+  if (!data || typeof data !== 'object' || Array.isArray(data) || data.error) return null;
+  const source = data.effects && typeof data.effects === 'object' && !Array.isArray(data.effects) ? data.effects : data;
+  const effects = {};
+  for (const key of POLICY_EDGE_FIELDS) {
+    const rawValue = source[key] ?? data[key];
+    if (rawValue === undefined || rawValue === null || rawValue === '') continue;
+    const value = Number(rawValue);
+    if (Number.isFinite(value)) effects[key] = value;
+  }
+  if (Object.keys(effects).length === 0) return null;
+  const noteSource = data.sentence ?? data.summary ?? data.note ?? data.news ?? data.headline ?? source.sentence ?? '';
+  const sentence = String(noteSource || '').trim().slice(0, 280) || 'AI politika değerlendirmesi.';
+  return {
+    effects,
+    sentence,
+    note: sentence,
+    source: data.source || 'supabase-edge',
+  };
+}
+
+/**
+ * Supabase Edge Function `ai-policy` çağrısı. Anahtar yoksa, istek zaman aşımına
+ * uğrarsa, HTTP hatası veya bozuk JSON gelirse sessizce null döner; çağıran
+ * engine deterministik/kural tabanlı motora düşer.
+ */
+export async function requestPolicyAiEvaluation(input = {}) {
+  if (!isPolicyAiConfigured()) return null;
+  const payload = buildPolicyAiPayload(input);
+  if (payload.texts.length === 0) return null;
+  const data = await requestAiEdge(payload, { timeoutMs: input.timeoutMs });
+  return normalizePolicyEdgeResponse(data);
+}
+
+async function requestAdvisorEvaluation(payload) {
+  if (!isPolicyAiConfigured()) return null;
+  const data = await requestAiEdge({ ...payload, mode: 'advisor' }, { timeoutMs: payload.timeoutMs });
+  if (!data || typeof data !== 'object') return null;
+  const title = String(data.title || '').trim().slice(0, 70);
+  const summary = String(data.summary || '').trim().slice(0, 700);
+  if (!title || !summary) return null;
+  return {
+    title,
+    summary,
+    mechanics: String(data.mechanics || '').trim().slice(0, 320) || 'Meclis kulisinde bir sonraki adım için bakanlıklara havale edilmeli.',
+    effects: cleanList(data.effects, ['Etki değerlendirmesi için uzman raporu beklenecek (tahmini).']),
+    risks: cleanList(data.risks, ['Uygulama takviminde gecikme']),
+    flavor: String(data.flavor || '').trim().slice(0, 260),
+    model: data.model || 'ai-policy',
+  };
+}
+
+async function requestWageEvaluation(payload) {
+  if (!isPolicyAiConfigured()) return null;
+  const data = await requestAiEdge({ ...payload, mode: 'minimum_wage' }, { timeoutMs: payload.timeoutMs });
+  if (!data || typeof data !== 'object') return null;
+  const headline = String(data.headline || '').trim().slice(0, 80);
+  const comment = String(data.comment || '').trim().slice(0, 700);
+  if (!headline || !comment) return null;
+  return {
+    headline,
+    comment,
+    recommendation: String(data.recommendation || '').trim().slice(0, 320) || 'Enflasyonla uyumlu bir ara zam veya vergi iadesi değerlendirilmeli.',
+    model: data.model || 'ai-policy',
+  };
+}
+
+/**
+ * Engine `aiHook` sözleşmesine uygun async hook üretir. Engine submit sırasında
+ * mevcut + yeni metinleri, çözümleme sırasında ise oyuncunun 3 metnini
+ * `texts` dizisi olarak gönderir. `packageMode` sayesinde resolveQuarterAsync
+ * her oyuncu için Edge Function'ı tek kez çağırır.
+ */
+export function createPolicyAiHook(baseContext = {}) {
+  const hook = async (context = {}) => {
+    const texts =
+      Array.isArray(context.texts) && context.texts.length > 0
+        ? context.texts
+        : context.text
+          ? [context.text]
+          : baseContext.texts || [];
+    const seatId = context.seatId ?? baseContext.seatId ?? null;
+    return requestPolicyAiEvaluation({
+      ...baseContext,
+      ...context,
+      texts,
+      seatId,
+      timeoutMs: baseContext.timeoutMs,
+    });
+  };
+  hook.packageMode = true;
+  return hook;
 }

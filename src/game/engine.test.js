@@ -22,6 +22,10 @@ import {
   ensureVoterGroups,
   evaluateCoupRisk,
   evaluatePolicyText,
+  normalizePolicyAiResult,
+  POLICY_AI_LIMITS,
+  resolveQuarterAsync,
+  submitPolicyTextAsync,
   getInterviewViewForPlayer,
   getMinisterMetricRows,
   getPlayer,
@@ -1974,5 +1978,187 @@ describe('Politika metni değerlendirme motoru (kural tabanlı + opsiyonel AI ho
     });
     expect(resolved.quarterSession.lastResolution.engines).toEqual(['ai-hook']);
     expect(resolved.quarterSession.lastResolution.policyTextCount).toBe(18);
+  });
+});
+
+describe('AI politika Edge Function hook entegrasyonu (clamp + async)', () => {
+  it('Edge Function düz JSON alanlarını güvenli aralıklara clamp’leyip oyun alanlarına eşler', () => {
+    const result = evaluatePolicyText(
+      'Enflasyonla mücadelede kararlı bir bütçe ve para politikası izleyeceğiz.',
+      'treasury',
+      () => ({
+        effects: {
+          inflation: -9,
+          gdp: 8,
+          budget: 7,
+          publicSupport: 12,
+          loyalty: 11,
+          diligence: 99,
+        },
+        sentence: 'Piyasalar pakete temkinli ama olumlu tepki verdi.',
+      }),
+    );
+    expect(result.engine).toBe('ai-hook');
+    expect(result.effects).toEqual({ inflation: -3, gdp: 3, domesticDebt: -3, support: 3 });
+    expect(result.baraj).toBeGreaterThan(0);
+    expect(result.baraj).toBeLessThanOrEqual(3);
+    expect(result.diligenceDelta).toBe(10);
+    expect(result.publicSupportDelta).toBe(10);
+    expect(result.loyaltyDelta).toBe(10);
+    expect(result.capital).toBe(0);
+    expect(result.note).toBe('Piyasalar pakete temkinli ama olumlu tepki verdi.');
+    expect(POLICY_AI_LIMITS.effect).toBe(3);
+
+    const flat = normalizePolicyAiResult({
+      inflation: 0.4,
+      gdp: -0.2,
+      budget: -0.5,
+      publicSupport: 1.5,
+      loyalty: -2,
+      diligence: 4,
+      sentence: 'Düz yanıt.',
+    });
+    expect(flat).toMatchObject({
+      engine: 'ai-hook',
+      effects: { inflation: 0.4, gdp: -0.2, domesticDebt: 0.5, support: 1.5 },
+      publicSupportDelta: 1.5,
+      loyaltyDelta: -2,
+      diligenceDelta: 4,
+      note: 'Düz yanıt.',
+    });
+    expect(normalizePolicyAiResult({ nope: true })).toBeNull();
+    expect(normalizePolicyAiResult({ note: 'sadece not' })).toBeNull();
+    expect(normalizePolicyAiResult({ inflation: 'abc', note: 'bozuk' })).toBeNull();
+    const invalidHook = evaluatePolicyText(
+      'Enflasyonla mücadelede kararlı bir bütçe ve para politikası izleyeceğiz.',
+      'treasury',
+      () => ({ inflation: 'abc', note: 'bozuk' }),
+    );
+    expect(invalidHook.engine).toBe('rule-based');
+  });
+
+  it('submitPolicyTextAsync oyuncunun metinlerini 3’lü paket bağlamında hook’a taşır; hata halinde kural motoruna düşer', async () => {
+    let state = makeGame('de', 6);
+    const treasuryId = state.seats.treasury;
+    const texts = [
+      'Enflasyonu düşürmek için sıkı para politikası uygulayacağız.',
+      'Bütçe disiplinini koruyup vergi reformu yapacağız.',
+      'Fiyat istikrarı için hedefli destek programı başlatacağız.',
+    ];
+    const seen = [];
+    const aiHook = async (context) => {
+      seen.push(context);
+      return {
+        effects: { inflation: -0.5, gdp: 0.2, budget: 0.3, publicSupport: 0.5, loyalty: 1.5, diligence: 3 },
+        sentence: 'Kamuoyu paketi olumlu karşıladı.',
+      };
+    };
+    for (const text of texts) {
+      state = await submitPolicyTextAsync(state, treasuryId, text, { aiHook });
+    }
+    expect(seen).toHaveLength(3);
+    expect(seen[0].texts).toHaveLength(1);
+    expect(seen[1].texts).toHaveLength(2);
+    expect(seen[2].texts).toHaveLength(3);
+    expect(seen[2].texts).toEqual(texts);
+    expect(seen[2].seatId).toBe('treasury');
+    expect(seen[2].playerName).toBe(getPlayer(state, treasuryId).name);
+    const entries = state.quarterSession.policyTexts[treasuryId];
+    expect(entries).toHaveLength(3);
+    expect(entries[0]).toMatchObject({
+      engine: 'ai-hook',
+      effects: { inflation: -0.5, gdp: 0.2, domesticDebt: -0.3, support: 0.5 },
+      diligenceDelta: 3,
+      publicSupportDelta: 0.5,
+      loyaltyDelta: 1.5,
+      note: 'Kamuoyu paketi olumlu karşıladı.',
+    });
+
+    const failingHook = async () => {
+      throw new Error('edge timeout');
+    };
+    const fresh = makeGame('de', 6);
+    const fallback = await submitPolicyTextAsync(
+      fresh,
+      fresh.seats.trade,
+      'İhracatı artıracak yeni pazar stratejisi izleyeceğiz.',
+      { aiHook: failingHook },
+    );
+    expect(fallback.quarterSession.policyTexts[fresh.seats.trade][0].engine).toBe('rule-based');
+
+    const invalid = await submitPolicyTextAsync(
+      fallback,
+      fresh.seats.trade,
+      'İhracatı artıracak yeni pazar stratejisi izleyeceğiz.',
+      { aiHook: async () => ({ nope: true }) },
+    );
+    expect(invalid.quarterSession.policyTexts[fresh.seats.trade][1].engine).toBe('rule-based');
+  });
+
+  it('resolveQuarterAsync her oyuncunun 3 metnini tek paket olarak değerlendirir ve sonucu gerçek state’e uygular', async () => {
+    const complete = satisfyQuarter(makeGame('de', 6));
+    const before = {
+      indicators: { ...complete.indicators },
+      seatLoyalty: { ...complete.seatLoyalty },
+      metrics: structuredClone(complete.ministerMetrics),
+    };
+    const calls = [];
+    const aiHook = async (context) => {
+      calls.push(context);
+      return {
+        effects: { inflation: -0.3, gdp: 0.2, budget: 0.4, publicSupport: 0.5, loyalty: 2, diligence: 5 },
+        sentence: `AI paket sonucu (${context.seatId})`,
+      };
+    };
+    aiHook.packageMode = true;
+    const resolved = await resolveQuarterAsync(complete, { aiHook });
+    expect(calls).toHaveLength(6);
+    for (const call of calls) {
+      expect(call.package).toBe(true);
+      expect(call.texts).toHaveLength(3);
+    }
+
+    const expectedEffects = {};
+    const addExpected = (effects) => {
+      for (const [key, value] of Object.entries(effects || {})) {
+        expectedEffects[key] = Math.round(((expectedEffects[key] ?? 0) + value) * 10) / 10;
+      }
+    };
+    for (const def of QUARTER_DECISION_DEFS) addExpected(def.options[0].effects);
+    for (let i = 0; i < 6; i += 1) {
+      addExpected({ inflation: -0.3, gdp: 0.2, domesticDebt: -0.4, support: 0.5 });
+    }
+
+    const expectedRounded = Object.fromEntries(Object.entries(expectedEffects).map(([key, value]) => [key, roundIndicator(key, value)]));
+    const resolution = resolved.quarterSession.lastResolution;
+    expect(resolution.engines).toEqual(['ai-hook']);
+    expect(resolution.decisionCount).toBe(10);
+    expect(resolution.policyTextCount).toBe(18);
+    expect(resolution.totalEffects).toMatchObject(expectedRounded);
+    expect(resolved.indicators.inflation).toBeCloseTo(before.indicators.inflation + expectedEffects.inflation, 1);
+    expect(resolved.indicators.gdp).toBeCloseTo(before.indicators.gdp + expectedEffects.gdp, 1);
+    expect(resolved.seatLoyalty.trade).toBe(before.seatLoyalty.trade + 2);
+    expect(resolved.ministerMetrics.trade.loyalty).toBe(before.seatLoyalty.trade + 2);
+    expect(resolved.ministerMetrics.trade.diligenceBoost).toBe(5);
+    expect(resolved.ministerMetrics.trade.publicSupport).toBeCloseTo(before.metrics.trade.publicSupport + 0.5, 1);
+    expect(resolution.policyNotes).toHaveLength(6);
+    expect(resolution.policyNotes.some((row) => row.note.includes('trade'))).toBe(true);
+  });
+
+  it('resolveQuarterAsync hook hatasında sessizce kural motoruyla çözer; async hook’suz normal çalışır', async () => {
+    const failing = async () => {
+      throw new Error('AI down');
+    };
+    failing.packageMode = true;
+    const resolved = await resolveQuarterAsync(satisfyQuarter(makeGame('de', 6)), { aiHook: failing });
+    expect(resolved.quarterSession.resolved).toBe(true);
+    expect(resolved.quarterSession.lastResolution.engines).toEqual(['rule-based']);
+    expect(resolved.quarterSession.lastResolution.policyTextCount).toBe(18);
+
+    const plain = await resolveQuarterAsync(satisfyQuarter(makeGame('de', 6)));
+    expect(plain.quarterSession.resolved).toBe(true);
+    expect(plain.quarterSession.lastResolution.engines).toEqual(['rule-based']);
+
+    await expect(resolveQuarterAsync(makeGame('de', 6), { aiHook: 'fonksiyon-degil' })).rejects.toThrow(/fonksiyon/);
   });
 });

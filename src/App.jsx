@@ -22,15 +22,16 @@ import {
   publishNewspaper,
   resolveBudget,
   resolveCoupCountermove,
-  resolveQuarter,
+  resolveQuarterAsync,
   resolveVeto,
   setPolicySetting,
   startGameWithRandomPresident,
   submitConfidentialAnswer,
-  submitPolicyText,
+  submitPolicyTextAsync,
   submitQuarterDecision,
   updateLobbySlot,
 } from './game/engine';
+import { createPolicyAiHook } from './services/ai';
 import useGameSession from './hooks/useGameSession';
 import SetupScreen from './components/setup/SetupScreen';
 import LobbyScene from './components/lobby/LobbyScene';
@@ -101,7 +102,7 @@ function ErrorToast({ message, onClose }) {
 }
 
 export default function App() {
-  const { game, apply, startGame, startLobbyGame, quitToSetup, restartSameSetup, savedSetup, error, clearError, room, hostRoom, joinRoom, leaveRoom, requestJoinLobby, refreshRoomSnapshot } = useGameSession();
+  const { game, apply, applyAsync, startGame, startLobbyGame, quitToSetup, restartSameSetup, savedSetup, error, clearError, room, hostRoom, joinRoom, leaveRoom, requestJoinLobby, refreshRoomSnapshot } = useGameSession();
   const [helpOpen, setHelpOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
@@ -274,15 +275,33 @@ export default function App() {
     if (!resolvedActor) return state;
     return submitQuarterDecision(state, resolvedActor, stepId, optionId);
   }), [apply, online, actorId]);
-  const handlePolicyText = useCallback((text, localActorId = null) => apply((state) => {
+  const handlePolicyText = useCallback(async (text, localActorId = null) => {
     const resolvedActor = online ? actorId : localActorId;
-    if (!resolvedActor) return state;
-    return submitPolicyText(state, resolvedActor, text);
-  }), [apply, online, actorId]);
-  const handleResolveQuarter = useCallback(() => apply((state) => {
-    if (room?.code && room.role !== 'host') return state;
-    return resolveQuarter(state);
-  }), [apply, room?.code, room?.role]);
+    if (!resolvedActor) return null;
+    return applyAsync(async (state) => {
+      const aiHook = createPolicyAiHook({
+        countryId: state.countryId,
+        year: state.year,
+        quarter: state.quarterSession?.quarter ?? 1,
+        indicators: state.indicators,
+        powerThreshold: state.powerThreshold,
+      });
+      return submitPolicyTextAsync(state, resolvedActor, text, { aiHook });
+    });
+  }, [applyAsync, online, actorId]);
+  const handleResolveQuarter = useCallback(async () => {
+    if (room?.code && room.role !== 'host') return null;
+    return applyAsync(async (state) => {
+      const aiHook = createPolicyAiHook({
+        countryId: state.countryId,
+        year: state.year,
+        quarter: state.quarterSession?.quarter ?? 1,
+        indicators: state.indicators,
+        powerThreshold: state.powerThreshold,
+      });
+      return resolveQuarterAsync(state, { aiHook });
+    });
+  }, [applyAsync, room?.code, room?.role]);
   const handleAdvanceQuarter = useCallback(() => apply((state) => {
     if (room?.code && room.role !== 'host') return state;
     return advanceQuarter(state);

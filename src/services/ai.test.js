@@ -1,11 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   aiStatus,
+  buildPolicyAiPayload,
   commentOnMinimumWage,
-  getGeminiKey,
+  createPolicyAiHook,
+  isPolicyAiConfigured,
+  normalizePolicyEdgeResponse,
   pickFallbackMinimumWage,
   pickFallbackPolicy,
+  policyAiStatus,
   proposePolicy,
+  requestPolicyAiEvaluation,
 } from './ai';
 import { COUNTRY_MAP } from '../data/countries';
 
@@ -21,16 +26,16 @@ const calmIndicators = {
 };
 
 beforeEach(() => {
-  vi.stubEnv('VITE_GEMINI_API_KEY', '');
+  vi.stubEnv('VITE_SUPABASE_URL', '');
+  vi.stubEnv('VITE_SUPABASE_ANON_KEY', '');
 });
 
 afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-describe('AI durum ve anahtar yokluğu', () => {
-  it('anahtar yokken yedek şablon modu bildirilir', () => {
-    expect(getGeminiKey()).toBe('');
+describe('AI durum ve Edge yapılandırması yokluğu', () => {
+  it('Edge yapılandırılmadığında yedek şablon modu bildirilir', () => {
     const status = aiStatus();
     expect(status.configured).toBe(false);
     expect(status.label).toBe('Yedek şablonlar');
@@ -202,5 +207,295 @@ describe('Asgari ücret komisyonu yedek yorumu', () => {
     expect(result.offer).toBe(COUNTRY_MAP.tr.minWage.defaultValue);
     expect(result.nominalChange).toBe(0);
     expect(result.realChange).toBe(-10);
+  });
+});
+
+describe('Supabase Edge Function ai-policy istemcisi', () => {
+  const policyTexts = [
+    'Enflasyonu düşürmek için sıkı para politikası uygulayacağız.',
+    'Bütçe disiplinini koruyup kapsamlı bir vergi reformu yapacağız.',
+    'Fiyat istikrarı için hedefli destek programları başlatacağız.',
+  ];
+
+  it('VITE_SUPABASE_URL yoksa ağa çıkmadan null döner ve kural motoruna düşer', async () => {
+    expect(isPolicyAiConfigured()).toBe(false);
+    expect(policyAiStatus()).toMatchObject({ configured: false, provider: 'supabase-edge' });
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('ağ çağrısı beklenmiyordu'));
+    const result = await requestPolicyAiEvaluation({
+      countryId: 'tr',
+      seatId: 'treasury',
+      indicators: calmIndicators,
+      texts: policyTexts,
+    });
+    expect(result).toBeNull();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    fetchSpy.mockRestore();
+  });
+
+  it('3 politika metnini ve ülke özetini Edge Function’a gönderir; yanıtı normalize eder', async () => {
+    vi.stubEnv('VITE_SUPABASE_URL', 'https://demo-project.supabase.co/');
+    vi.stubEnv('VITE_SUPABASE_ANON_KEY', 'anon-test-key');
+    expect(isPolicyAiConfigured()).toBe(true);
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        effects: {
+          inflation: -0.6,
+          gdp: 0.3,
+          budget: 0.4,
+          publicSupport: 1.2,
+          loyalty: 0.8,
+          diligence: 4,
+        },
+        sentence: 'Piyasalar pakete olumlu tepki verdi.',
+      }),
+    });
+
+    const result = await requestPolicyAiEvaluation({
+      countryId: 'tr',
+      seatId: 'treasury',
+      playerName: 'Deniz',
+      year: 2,
+      quarter: 3,
+      powerThreshold: 58,
+      indicators: calmIndicators,
+      texts: policyTexts,
+    });
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const [url, options] = fetchSpy.mock.calls[0];
+    expect(url).toBe('https://demo-project.supabase.co/functions/v1/ai-policy');
+    expect(options.method).toBe('POST');
+    expect(options.headers.Authorization).toBe('Bearer anon-test-key');
+    expect(options.headers['Content-Type']).toBe('application/json');
+    const body = JSON.parse(options.body);
+    expect(body.texts).toHaveLength(3);
+    expect(body.texts).toEqual(policyTexts);
+    expect(body.country).toMatchObject({ id: 'tr', name: 'Türkiye' });
+    expect(body.countrySummary).toContain('Türkiye');
+    expect(body.countrySummary).toContain('2. yıl, 3. çeyrek');
+    expect(body.countrySummary).toContain('Enflasyon');
+    expect(body.indicators.inflation).toBe(6);
+    expect(body.seatTitle).toBeTruthy();
+    expect(body.playerName).toBe('Deniz');
+    expect(result).toEqual({
+      effects: {
+        inflation: -0.6,
+        gdp: 0.3,
+        budget: 0.4,
+        publicSupport: 1.2,
+        loyalty: 0.8,
+        diligence: 4,
+      },
+      sentence: 'Piyasalar pakete olumlu tepki verdi.',
+      note: 'Piyasalar pakete olumlu tepki verdi.',
+      source: 'supabase-edge',
+    });
+    fetchSpy.mockRestore();
+  });
+
+  it('createPolicyAiHook engine aiHook sözleşmesiyle çalışır; paket modu işaretlidir ve düz yanıtı kabul eder', async () => {
+    vi.stubEnv('VITE_SUPABASE_URL', 'https://demo.supabase.co');
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        inflation: 0.2,
+        gdp: 0.1,
+        budget: -0.3,
+        publicSupport: 0.5,
+        loyalty: -0.4,
+        diligence: 2,
+        summary: 'Kısa gazete sonucu.',
+      }),
+    });
+    const hook = createPolicyAiHook({ countryId: 'de', indicators: calmIndicators, year: 1, quarter: 1, powerThreshold: 60 });
+    expect(hook.packageMode).toBe(true);
+    const response = await hook({
+      seatId: 'trade',
+      playerName: 'Selin',
+      texts: policyTexts,
+      package: true,
+    });
+    expect(response.effects).toEqual({
+      inflation: 0.2,
+      gdp: 0.1,
+      budget: -0.3,
+      publicSupport: 0.5,
+      loyalty: -0.4,
+      diligence: 2,
+    });
+    expect(response.note).toBe('Kısa gazete sonucu.');
+    const body = JSON.parse(fetchSpy.mock.calls[0][1].body);
+    expect(body.texts).toHaveLength(3);
+    expect(body.seatTitle).toBeTruthy();
+    expect(body.country.id).toBe('de');
+    expect(body.countrySummary).toContain('Almanya');
+    fetchSpy.mockRestore();
+  });
+
+  it('payload en fazla 3 metin gönderir ve geçersiz/eksik alanları ayıklar', () => {
+    const payload = buildPolicyAiPayload({
+      countryId: 'tr',
+      seatId: 'treasury',
+      texts: [...policyTexts, 'Dördüncü metin gönderilmemeli.'],
+      indicators: { inflation: 12.5, gdp: 'bozuk', support: 50 },
+      year: 1,
+      quarter: 2,
+      powerThreshold: 55,
+    });
+    expect(payload.texts).toHaveLength(3);
+    expect(payload.indicators).toEqual({ inflation: 12.5, support: 50 });
+    expect(normalizePolicyEdgeResponse({ foo: 'bar' })).toBeNull();
+    expect(normalizePolicyEdgeResponse({ effects: { inflation: 'abc' } })).toBeNull();
+    expect(normalizePolicyEdgeResponse(null)).toBeNull();
+  });
+
+  it('HTTP hatası, bozuk JSON, ağ hatası ve zaman aşımında sessizce null döner', async () => {
+    vi.stubEnv('VITE_SUPABASE_URL', 'https://demo.supabase.co');
+    const base = { countryId: 'tr', seatId: 'treasury', indicators: calmIndicators, texts: policyTexts };
+
+    let fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: false,
+      status: 503,
+      json: async () => ({ error: 'AI_KEY_NOT_CONFIGURED' }),
+    });
+    await expect(requestPolicyAiEvaluation(base)).resolves.toBeNull();
+    fetchSpy.mockRestore();
+
+    fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => {
+        throw new Error('bozuk json');
+      },
+    });
+    await expect(requestPolicyAiEvaluation(base)).resolves.toBeNull();
+    fetchSpy.mockRestore();
+
+    fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ effects: { inflation: -0.2 }, bekleMemo: 2 }),
+    });
+    const normalized = await requestPolicyAiEvaluation(base);
+    expect(normalized.effects).toEqual({ inflation: -0.2 });
+    expect(normalized.note).toBe('AI politika değerlendirmesi.');
+    fetchSpy.mockRestore();
+
+    fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('ağ yok'));
+    await expect(requestPolicyAiEvaluation(base)).resolves.toBeNull();
+    fetchSpy.mockRestore();
+
+    fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((_url, options) => {
+      return new Promise((_resolve, reject) => {
+        options.signal.addEventListener('abort', () => {
+          const error = new Error('aborted');
+          error.name = 'AbortError';
+          reject(error);
+        });
+      });
+    });
+    await expect(requestPolicyAiEvaluation({ ...base, timeoutMs: 10 })).resolves.toBeNull();
+    fetchSpy.mockRestore();
+  });
+});
+
+describe('AI Danışman ve asgari ücret Edge modları', () => {
+  it('proposePolicy Edge advisor modunu çağırır; hata halinde yedek şablona döner', async () => {
+    vi.stubEnv('VITE_SUPABASE_URL', 'https://demo.supabase.co');
+    let fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        title: 'Liman Vergisi',
+        summary: 'Kısa özet.',
+        mechanics: 'Oyun içi karşılık.',
+        effects: ['Enflasyon: -0.3 puan (tahmini)'],
+        risks: ['Muhalefet tepkisi'],
+        flavor: 'Kulislerde konuşuluyor.',
+        model: 'gemini-2.5-flash',
+      }),
+    });
+    const result = await proposePolicy({
+      countryId: 'tr',
+      indicators: calmIndicators,
+      powerThreshold: 58,
+      year: 2,
+      hint: 'liman vergisi',
+    });
+    expect(result.source).toBe('supabase-edge');
+    expect(result.title).toBe('Liman Vergisi');
+    expect(result.hintUsed).toBe('liman vergisi');
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const [url, options] = fetchSpy.mock.calls[0];
+    expect(url).toBe('https://demo.supabase.co/functions/v1/ai-policy');
+    const body = JSON.parse(options.body);
+    expect(body.mode).toBe('advisor');
+    expect(body.hint).toBe('liman vergisi');
+    expect(body.country.id).toBe('tr');
+    expect(body.countrySummary).toContain('Türkiye');
+    expect(body.indicators.inflation).toBe(6);
+    fetchSpy.mockRestore();
+
+    fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('ağ yok'));
+    const fallback = await proposePolicy({
+      countryId: 'tr',
+      indicators: calmIndicators,
+      powerThreshold: 58,
+      year: 2,
+      hint: '',
+    });
+    expect(fallback.source).toBe('fallback');
+    expect(fallback.fallbackReason).toContain('AI Edge');
+    fetchSpy.mockRestore();
+  });
+
+  it('commentOnMinimumWage Edge minimum_wage modunu çağırır; hata halinde yedek yoruma döner', async () => {
+    vi.stubEnv('VITE_SUPABASE_URL', 'https://demo.supabase.co');
+    let fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        headline: 'Komisyon dengeli karar',
+        comment: 'Reel değişim sınırlı.',
+        recommendation: 'Ara zam değerlendirilebilir.',
+        model: 'gpt-4o-mini',
+      }),
+    });
+    const result = await commentOnMinimumWage({
+      countryId: 'tr',
+      indicators: calmIndicators,
+      offer: 24400,
+      defaultValue: 22104,
+      year: 2,
+    });
+    expect(result.source).toBe('supabase-edge');
+    expect(result.headline).toBe('Komisyon dengeli karar');
+    expect(result.model).toBe('gpt-4o-mini');
+    expect(result.offer).toBe(24400);
+    const body = JSON.parse(fetchSpy.mock.calls[0][1].body);
+    expect(body.mode).toBe('minimum_wage');
+    expect(body.unit).toBe(COUNTRY_MAP.tr.minWage.unit);
+    expect(body.base).toBe(22104);
+    expect(body.offer).toBe(24400);
+    fetchSpy.mockRestore();
+
+    fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ error: 'AI_PROVIDER_ERROR' }),
+    });
+    const fallback = await commentOnMinimumWage({
+      countryId: 'tr',
+      indicators: calmIndicators,
+      offer: 24400,
+      defaultValue: 22104,
+      year: 2,
+    });
+    expect(fallback.source).toBe('fallback');
+    expect(fallback.fallbackReason).toContain('AI Edge');
+    fetchSpy.mockRestore();
   });
 });

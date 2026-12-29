@@ -8,16 +8,16 @@ import Modal from './Modal';
 
 function SourceBadge({ result }) {
   if (!result) return null;
-  const gemini = result.source === 'gemini';
+  const aiEdge = result.source === 'supabase-edge' || result.source === 'gemini';
   return (
     <div className="flex flex-wrap items-center gap-2">
       <span
         className={`inline-flex items-center gap-1.5 border-2 border-ink px-2 py-1 font-pixel text-[7px] uppercase tracking-wider shadow-pixelSm ${
-          gemini ? 'bg-[#dcefe0] text-[#1f4a2b]' : 'bg-gold text-ink'
+          aiEdge ? 'bg-[#dcefe0] text-[#1f4a2b]' : 'bg-gold text-ink'
         }`}
       >
-        {gemini ? <Sparkles size={11} aria-hidden="true" /> : <Lightbulb size={11} aria-hidden="true" />}
-        {gemini ? `Gemini • ${result.model || 'canlı'}` : 'Yedek Şablon'}
+        {aiEdge ? <Sparkles size={11} aria-hidden="true" /> : <Lightbulb size={11} aria-hidden="true" />}
+        {aiEdge ? `AI Edge • ${result.model || 'canlı'}` : 'Yedek Şablon'}
       </span>
       {result.fallbackReason && (
         <span className="inline-flex items-center gap-1 text-[11px] font-medium text-brick">
@@ -182,14 +182,14 @@ export default function AiAdvisorModal({ open, onClose, game, initialTab = 'poli
       open={open}
       onClose={onClose}
       title="AI Danışman"
-      kicker="Kulis Odası • Opsiyonel Gemini Entegrasyonu"
+      kicker="Kulis Odası • Opsiyonel AI Edge Entegrasyonu"
       wide
       footer={
         <div className="flex flex-col gap-1.5 text-[11px] leading-snug text-ink/65 sm:flex-row sm:items-center sm:justify-between">
           <span>
             {ai.configured
-              ? `Gemini bağlı (${ai.model}). İstekler doğrudan tarayıcıdan gönderilir.`
-              : 'VITE_GEMINI_API_KEY tanımlı değil: öneriler yedek şablonlarla üretilir.'}
+              ? `Supabase AI Edge bağlı (${ai.model}). İstekler Edge Function üzerinden gönderilir.`
+              : 'AI Edge yapılandırılmadı: öneriler yedek şablonlarla üretilir.'}
           </span>
           <span className="font-crt text-base leading-none text-ink/60">Öneriler tavsiyedir; oyun kurallarını değiştirmez.</span>
         </div>

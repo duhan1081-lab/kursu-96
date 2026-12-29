@@ -1,0 +1,4 @@
+[functions.ai-policy]
+# Frontend yalnızca VITE_SUPABASE_URL (ve varsa anon/public key) ile çağırır.
+# AI sağlayıcı API anahtarları Supabase secrets içinde tutulur.
+verify_jwt = false

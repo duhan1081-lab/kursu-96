@@ -503,7 +503,7 @@ function QuarterPanel({ game, localPlayerId, onQuarterDecision, onPolicyText, on
             <span className="font-pixel text-[7px] uppercase tracking-wider text-paper/55">
               Politika Yazımı • {myPlayer?.name ?? 'Oyuncu'} ({myPolicyCount}/{POLICY_TEXT_SLOTS})
             </span>
-            <span className="font-crt text-[11px] leading-none text-paper/40">Deterministik kural motoru • AI hook opsiyonel</span>
+            <span className="font-crt text-[11px] leading-none text-paper/40">Supabase AI Edge (varsa) • yoksa deterministik kural motoru</span>
           </div>
           <textarea
             value={policyText}
@@ -549,6 +549,11 @@ function QuarterPanel({ game, localPlayerId, onQuarterDecision, onPolicyText, on
                   Baraj {resolution.baraj > 0 ? '+' : ''}
                   {resolution.baraj} • Motor: {(resolution.engines || []).join(', ') || 'kural tabanlı'}
                 </span>
+                {(resolution.policyNotes || []).length > 0 && (
+                  <span className="mt-1 block border-l-2 border-gold/50 pl-1.5 text-paper/60">
+                    AI notu: {resolution.policyNotes[0].note}
+                  </span>
+                )}
                 <span className="block text-paper/45">Seçimlerin kimliği yıl sonunda gazetede açıklanacak.</span>
               </div>
             ) : (

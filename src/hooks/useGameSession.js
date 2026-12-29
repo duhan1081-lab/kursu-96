@@ -258,6 +258,24 @@ export default function useGameSession() {
     [commit],
   );
 
+  const applyAsync = useCallback(
+    async (fn) => {
+      const current = gameRef.current;
+      if (!current) return null;
+      try {
+        const next = await fn(current);
+        if (!next) return null;
+        commit(next);
+        setError('');
+        return next;
+      } catch (err) {
+        setError(cleanErrorMessage(err));
+        return null;
+      }
+    },
+    [commit],
+  );
+
   const startGame = useCallback(
     (setup) => {
       const cleanSetup = {
@@ -451,6 +469,7 @@ export default function useGameSession() {
     () => ({
       game,
       apply,
+      applyAsync,
       startGame,
       startLobbyGame,
       quitToSetup,
@@ -470,6 +489,7 @@ export default function useGameSession() {
     [
       game,
       apply,
+      applyAsync,
       startGame,
       startLobbyGame,
       quitToSetup,

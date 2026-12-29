@@ -2763,35 +2763,150 @@ const POLICY_KEYWORDS = [
   { re: /(reform|şeffaflık|adalet|özgürlük)/i, seat: 'president', effects: { social: 0.3, support: 0.2 }, baraj: 1 },
 ];
 
-export function evaluatePolicyText(text, seatId, aiHook = null) {
+// AI (Supabase Edge Function) sonuçlarının güvenli sınırları. Edge Function
+// mantıklı aralıklar döndürse bile oyun state'ine yazılmadan önce burada clamp'lenir.
+export const POLICY_AI_LIMITS = {
+  effect: 3,
+  baraj: 3,
+  capitalMin: -2,
+  capitalMax: 3,
+  diligenceDelta: 10,
+  publicSupportDelta: 10,
+  loyaltyDelta: 10,
+};
+
+function validatePolicyText(text) {
   const clean = String(text ?? '').trim();
   if (clean.length < 10) fail('Politika metni en az 10 karakter olmalı.');
   if (clean.length > 600) fail('Politika metni en fazla 600 karakter olabilir.');
-  if (aiHook !== null && aiHook !== undefined) {
-    if (typeof aiHook !== 'function') fail('AI hook bir fonksiyon olmalı.');
-    let result;
-    try {
-      result = aiHook({ text: clean, seatId });
-    } catch (err) {
-      fail(`AI hook hatası: ${err?.message || err}`);
-    }
-    if (result && typeof result === 'object' && result.effects && typeof result.effects === 'object') {
-      const effects = {};
-      for (const meta of INDICATORS) {
-        const raw = Number(result.effects[meta.key]);
-        if (Number.isFinite(raw) && raw !== 0) effects[meta.key] = Math.max(-3, Math.min(3, Math.round(raw * 10) / 10));
-      }
-      return {
-        engine: 'ai-hook',
-        effects,
-        baraj: Math.max(-3, Math.min(3, Math.round(Number(result.baraj ?? 0) * 10) / 10)),
-        capital: Math.max(-2, Math.min(3, Math.round(Number(result.capital ?? 0)))),
-        diligenceDelta: Math.max(-10, Math.min(10, Math.round(Number(result.diligenceDelta ?? 0)))),
-        publicSupportDelta: Math.max(-10, Math.min(10, Math.round(Number(result.publicSupportDelta ?? 0)))),
-        note: String(result.note ?? 'AI değerlendirmesi'),
-      };
+  return clean;
+}
+
+function clampAiNumber(value, min, max, digits = 1) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return 0;
+  const factor = 10 ** digits;
+  const rounded = Math.round(num * factor) / factor;
+  return Math.max(min, Math.min(max, rounded));
+}
+
+function hasOwnKey(obj, key) {
+  return Boolean(obj && Object.prototype.hasOwnProperty.call(obj, key));
+}
+
+function pickAiField(raw, source, keys) {
+  for (const key of keys) {
+    if (source && hasOwnKey(source, key) && source[key] !== undefined && source[key] !== null && source[key] !== '') return source[key];
+    if (raw && hasOwnKey(raw, key) && raw[key] !== undefined && raw[key] !== null && raw[key] !== '') return raw[key];
+  }
+  return undefined;
+}
+
+/**
+ * AI hook sonucunu iki biçimde kabul eder:
+ * 1) Eski/legacy hook: { effects: { inflation: -0.4, support: 1 }, baraj: 1, capital, diligenceDelta, publicSupportDelta, loyaltyDelta, note }
+ * 2) Supabase Edge Function (ai-policy) çıktısı: { inflation, gdp, budget, publicSupport, loyalty, diligence, sentence }
+ * Tüm sayısal değerler güvenli aralıklara clamp'lenir.
+ */
+export function normalizePolicyAiResult(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const source = raw.effects && typeof raw.effects === 'object' && !Array.isArray(raw.effects) ? raw.effects : null;
+  const semanticKeys = ['inflation', 'gdp', 'budget', 'publicSupport', 'loyalty', 'diligence'];
+  const legacyKeys = ['effects', 'baraj', 'capital', 'diligenceDelta', 'publicSupportDelta', 'loyaltyDelta', 'note', 'sentence', 'summary'];
+  const recognized = Boolean(source) || semanticKeys.some((key) => hasOwnKey(raw, key)) || legacyKeys.some((key) => hasOwnKey(raw, key));
+  if (!recognized) return null;
+
+  const readNumber = (...keys) => {
+    const value = pickAiField(raw, source, keys);
+    if (value === undefined) return undefined;
+    const num = Number(value);
+    return Number.isFinite(num) ? num : undefined;
+  };
+
+  let hasSignal = false;
+  const effects = {};
+  for (const meta of INDICATORS) {
+    const value = readNumber(meta.key);
+    if (value !== undefined) hasSignal = true;
+    if (value !== undefined && value !== 0) {
+      effects[meta.key] = clampAiNumber(value, -POLICY_AI_LIMITS.effect, POLICY_AI_LIMITS.effect);
     }
   }
+
+  // Edge Function'ın semantik alanları -> oyunun gerçek göstergelerine eşleme.
+  const inflation = readNumber('inflation');
+  if (inflation !== undefined) {
+    hasSignal = true;
+    effects.inflation = clampAiNumber(inflation, -POLICY_AI_LIMITS.effect, POLICY_AI_LIMITS.effect);
+  }
+  const gdp = readNumber('gdp');
+  if (gdp !== undefined) {
+    hasSignal = true;
+    effects.gdp = clampAiNumber(gdp, -POLICY_AI_LIMITS.effect, POLICY_AI_LIMITS.effect);
+  }
+  const budgetRaw = readNumber('budget');
+  const budget = budgetRaw === undefined ? undefined : clampAiNumber(budgetRaw, -POLICY_AI_LIMITS.effect, POLICY_AI_LIMITS.effect);
+  if (budget !== undefined) {
+    hasSignal = true;
+    if (budget !== 0) {
+      // Pozitif bütçe dengesi iç borç baskısını azaltır.
+      effects.domesticDebt = clampAiNumber((effects.domesticDebt ?? 0) - budget, -POLICY_AI_LIMITS.effect, POLICY_AI_LIMITS.effect);
+    }
+  }
+  const publicSupport = readNumber('publicSupport');
+  if (publicSupport !== undefined) {
+    hasSignal = true;
+    effects.support = clampAiNumber((effects.support ?? 0) + publicSupport, -POLICY_AI_LIMITS.effect, POLICY_AI_LIMITS.effect);
+  }
+
+  const barajRaw = readNumber('baraj');
+  if (barajRaw !== undefined) hasSignal = true;
+  const derivedBaraj =
+    (effects.support ?? 0) * 1.2 +
+    (effects.gdp ?? 0) * 0.5 -
+    (effects.inflation ?? 0) * 0.5 +
+    (budget ?? 0) * 0.2;
+  const baraj = barajRaw !== undefined
+    ? clampAiNumber(barajRaw, -POLICY_AI_LIMITS.baraj, POLICY_AI_LIMITS.baraj)
+    : clampAiNumber(derivedBaraj, -2, 2);
+
+  const capitalRaw = readNumber('capital');
+  if (capitalRaw !== undefined) hasSignal = true;
+  const capital = capitalRaw !== undefined
+    ? Math.max(POLICY_AI_LIMITS.capitalMin, Math.min(POLICY_AI_LIMITS.capitalMax, Math.round(capitalRaw)))
+    : 0;
+  const diligenceRaw = readNumber('diligenceDelta', 'diligence');
+  if (diligenceRaw !== undefined) hasSignal = true;
+  const diligenceDelta = diligenceRaw !== undefined
+    ? clampAiNumber(diligenceRaw, -POLICY_AI_LIMITS.diligenceDelta, POLICY_AI_LIMITS.diligenceDelta)
+    : 0;
+  const publicSupportDeltaRaw = readNumber('publicSupportDelta', 'publicSupport');
+  if (publicSupportDeltaRaw !== undefined) hasSignal = true;
+  const publicSupportDelta = publicSupportDeltaRaw !== undefined
+    ? clampAiNumber(publicSupportDeltaRaw, -POLICY_AI_LIMITS.publicSupportDelta, POLICY_AI_LIMITS.publicSupportDelta)
+    : 0;
+  const loyaltyDeltaRaw = readNumber('loyaltyDelta', 'loyalty');
+  if (loyaltyDeltaRaw !== undefined) hasSignal = true;
+  const loyaltyDelta = loyaltyDeltaRaw !== undefined
+    ? clampAiNumber(loyaltyDeltaRaw, -POLICY_AI_LIMITS.loyaltyDelta, POLICY_AI_LIMITS.loyaltyDelta)
+    : 0;
+  if (!hasSignal) return null;
+  const noteRaw = pickAiField(raw, source, ['note', 'sentence', 'summary', 'headline', 'news']);
+  const note = String(noteRaw ?? 'AI değerlendirmesi').trim().slice(0, 280) || 'AI değerlendirmesi';
+
+  return {
+    engine: 'ai-hook',
+    effects,
+    baraj,
+    capital,
+    diligenceDelta,
+    publicSupportDelta,
+    loyaltyDelta,
+    note,
+  };
+}
+
+function evaluatePolicyTextRuleBased(clean, seatId) {
   const effects = {};
   let baraj = 0;
   let relevance = 0;
@@ -2818,28 +2933,104 @@ export function evaluatePolicyText(text, seatId, aiHook = null) {
     capital: relevance > 0 ? 1 : 0,
     diligenceDelta,
     publicSupportDelta,
+    loyaltyDelta: 0,
     note: matched > 0 ? `${matched} politika anahtarı eşleşti (${relevance} ilgili).` : 'Genel politika metni; sınırlı etki.',
   };
 }
 
-export function submitPolicyText(state, actorId, text, { aiHook = null } = {}) {
-  if (!state || state.phase === 'collapsed') fail('Hükümet düştüğü için politika yazılamaz.');
-  if (!actorId) fail('Politika metni için oyuncu kimliği gerekli.');
-  const player = getPlayer(state, actorId);
-  if (!player) fail('Geçersiz oyuncu kimliği.');
-  if (!Array.isArray(player.seatIds) || player.seatIds.length === 0) fail('Sadece bakanlar ve Cumhurbaşkanı politika metni yazabilir.');
-  const clean = String(text ?? '').trim();
-  const evaluated = evaluatePolicyText(clean, player.primarySeatId ?? player.seatIds[0], aiHook);
+export function evaluatePolicyText(text, seatId, aiHook = null) {
+  const clean = validatePolicyText(text);
+  if (aiHook !== null && aiHook !== undefined) {
+    if (typeof aiHook !== 'function') fail('AI hook bir fonksiyon olmalı.');
+    let result;
+    try {
+      result = aiHook({ text: clean, seatId, texts: [clean] });
+    } catch (err) {
+      fail(`AI hook hatası: ${err?.message || err}`);
+    }
+    if (result && typeof result.then !== 'function') {
+      const normalized = normalizePolicyAiResult(result);
+      if (normalized) return normalized;
+    }
+  }
+  return evaluatePolicyTextRuleBased(clean, seatId);
+}
+
+/**
+ * Async AI hook: Edge Function çağrısı başarısız olur, zaman aşımına uğrar veya
+ * geçersiz JSON dönerse sessizce deterministik kural motoruna düşer.
+ */
+export async function evaluatePolicyTextAsync(text, seatId, aiHook = null, context = {}) {
+  const clean = validatePolicyText(text);
+  if (aiHook !== null && aiHook !== undefined) {
+    if (typeof aiHook !== 'function') fail('AI hook bir fonksiyon olmalı.');
+    try {
+      const result = await aiHook({ text: clean, seatId, texts: [clean], ...context });
+      const normalized = normalizePolicyAiResult(result);
+      if (normalized) return normalized;
+    } catch {
+      // Sessizce deterministik/kural tabanlı motora düş.
+    }
+  }
+  return evaluatePolicyTextRuleBased(clean, seatId);
+}
+
+/**
+ * Oyuncunun çeyrekte yazdığı 3 politika metnini tek paket olarak AI hook'a
+ * gönderir; Edge Function paket için tek bir toplam etki döndürür. Paket
+ * sonucu ilk kayda uygulanır, kalan kayıtlar nötr AI kayıtlarıdır; böylece
+ * toplam etki üç kez çarpılmaz. Hook yoksa/başarısızsa her metin kural
+ * tabanlı motorla ayrı ayrı değerlendirilir.
+ */
+export async function evaluatePolicyPackageAsync(texts, seatId, aiHook = null, context = {}) {
+  const cleaned = (Array.isArray(texts) ? texts : [texts]).map((item) => String(item ?? '').trim()).filter(Boolean);
+  if (!cleaned.length) fail('Politika metni en az 10 karakter olmalı.');
+  for (const item of cleaned) validatePolicyText(item);
+  if (aiHook !== null && aiHook !== undefined) {
+    if (typeof aiHook !== 'function') fail('AI hook bir fonksiyon olmalı.');
+    try {
+      const result = await aiHook({
+        text: cleaned[0],
+        texts: cleaned,
+        seatId,
+        package: true,
+        ...context,
+      });
+      const normalized = normalizePolicyAiResult(result);
+      if (normalized) {
+        const neutral = {
+          ...normalized,
+          effects: {},
+          baraj: 0,
+          capital: 0,
+          diligenceDelta: 0,
+          publicSupportDelta: 0,
+          loyaltyDelta: 0,
+          note: normalized.note,
+          packageAggregate: true,
+        };
+        return cleaned.map((_, index) => (index === 0 ? normalized : { ...neutral }));
+      }
+    } catch {
+      // Sessizce kural motoruna düş.
+    }
+  }
+  return cleaned.map((item) => evaluatePolicyTextRuleBased(item, seatId));
+}
+
+function applyPolicyTextSubmission(state, actorId, clean, evaluated) {
   const next = clone(state);
   const q = ensureQuarterSession(next);
   if (q.resolved) fail('Bu çeyrek zaten çözümlendi; sonraki çeyreğe geç.');
   if (!Array.isArray(q.policyTexts[actorId])) q.policyTexts[actorId] = [];
   if (q.policyTexts[actorId].length >= POLICY_TEXT_SLOTS) fail(`Her oyuncu çeyrek başına en fazla ${POLICY_TEXT_SLOTS} politika metni yazabilir.`);
+  const player = getPlayer(next, actorId);
+  const seatId = player.primarySeatId ?? player.seatIds[0];
   const slot = q.policyTexts[actorId].length + 1;
   q.policyTexts[actorId].push({
     slot,
     text: clean,
-    seatId: player.primarySeatId ?? player.seatIds[0],
+    seatId,
     submittedAt: Date.now(),
     engine: evaluated.engine,
     effects: evaluated.effects,
@@ -2847,13 +3038,14 @@ export function submitPolicyText(state, actorId, text, { aiHook = null } = {}) {
     capital: evaluated.capital,
     diligenceDelta: evaluated.diligenceDelta,
     publicSupportDelta: evaluated.publicSupportDelta,
+    loyaltyDelta: evaluated.loyaltyDelta ?? 0,
     note: evaluated.note,
   });
   ensureFogOfWar(next);
   recordHiddenChoice(next, {
     source: 'policy_text',
-    seatId: player.primarySeatId ?? player.seatIds[0],
-    actorSeatId: player.primarySeatId ?? player.seatIds[0],
+    seatId,
+    actorSeatId: seatId,
     playerId: actorId,
     choiceId: `policy-${slot}`,
     label: `Politika Yazısı ${slot}`,
@@ -2863,7 +3055,48 @@ export function submitPolicyText(state, actorId, text, { aiHook = null } = {}) {
   return next;
 }
 
-export function resolveQuarter(state, { aiHook = null } = {}) {
+function preparePolicySubmission(state, actorId, text) {
+  if (!state || state.phase === 'collapsed') fail('Hükümet düştüğü için politika yazılamaz.');
+  if (!actorId) fail('Politika metni için oyuncu kimliği gerekli.');
+  const player = getPlayer(state, actorId);
+  if (!player) fail('Geçersiz oyuncu kimliği.');
+  if (!Array.isArray(player.seatIds) || player.seatIds.length === 0) fail('Sadece bakanlar ve Cumhurbaşkanı politika metni yazabilir.');
+  const clean = String(text ?? '').trim();
+  return { player, clean, seatId: player.primarySeatId ?? player.seatIds[0] };
+}
+
+export function submitPolicyText(state, actorId, text, { aiHook = null } = {}) {
+  if (!state || state.phase === 'collapsed') fail('Hükümet düştüğü için politika yazılamaz.');
+  if (!actorId) fail('Politika metni için oyuncu kimliği gerekli.');
+  const player = getPlayer(state, actorId);
+  if (!player) fail('Geçersiz oyuncu kimliği.');
+  if (!Array.isArray(player.seatIds) || player.seatIds.length === 0) fail('Sadece bakanlar ve Cumhurbaşkanı politika metni yazabilir.');
+  const clean = validatePolicyText(text);
+  const seatId = player.primarySeatId ?? player.seatIds[0];
+  const evaluated = evaluatePolicyText(clean, seatId, aiHook);
+  return applyPolicyTextSubmission(state, actorId, clean, evaluated);
+}
+
+export async function submitPolicyTextAsync(state, actorId, text, { aiHook = null } = {}) {
+  const { player, clean, seatId } = preparePolicySubmission(state, actorId, text);
+  validatePolicyText(clean);
+  const preview = clone(state);
+  const q = ensureQuarterSession(preview);
+  if (q.resolved) fail('Bu çeyrek zaten çözümlendi; sonraki çeyreğe geç.');
+  const existingEntries = Array.isArray(q.policyTexts[actorId]) ? q.policyTexts[actorId] : [];
+  if (existingEntries.length >= POLICY_TEXT_SLOTS) fail(`Her oyuncu çeyrek başına en fazla ${POLICY_TEXT_SLOTS} politika metni yazabilir.`);
+  const texts = [...existingEntries.map((entry) => entry.text), clean];
+  const evaluated = await evaluatePolicyTextAsync(clean, seatId, aiHook, {
+    texts,
+    playerId: actorId,
+    playerName: player.name,
+    seatTitle: SEAT_MAP[seatId]?.title ?? seatId,
+    kind: 'policy_submit',
+  });
+  return applyPolicyTextSubmission(state, actorId, clean, evaluated);
+}
+
+function runQuarterResolution(state, { aiHook = null, precomputed = null } = {}) {
   if (!state || state.phase === 'collapsed') fail('Hükümet düştüğü için çeyrek çözümlenemez.');
   const progress = getQuarterProgress(state);
   if (!progress.ready) fail(`Çeyrek tamamlanmadı: ${progress.decisionCount}/${progress.decisionTotal} karar, ${progress.policyCount}/${progress.policyTotalNeeded} politika metni.`);
@@ -2894,12 +3127,12 @@ export function resolveQuarter(state, { aiHook = null } = {}) {
   for (const [playerId, entries] of Object.entries(q.policyTexts || {})) {
     const player = getPlayer(next, playerId);
     if (!player) continue;
-    for (const entry of entries || []) {
-      const evaluated = evaluatePolicyText(entry.text, entry.seatId ?? player.primarySeatId ?? player.seatIds?.[0], aiHook);
+    for (const [index, entry] of (entries || []).entries()) {
+      const seatId = entry.seatId ?? player.primarySeatId ?? player.seatIds?.[0];
+      const evaluated = precomputed?.get(`${playerId}:${index}`) ?? evaluatePolicyText(entry.text, seatId, aiHook);
       addEffect(evaluated.effects, 1);
       totalBaraj += evaluated.baraj ?? 0;
       if (evaluated.capital) player.politicalCapital = Math.max(0, player.politicalCapital + evaluated.capital);
-      const seatId = entry.seatId ?? player.primarySeatId ?? player.seatIds?.[0];
       if (seatId && next.ministerMetrics[seatId]) {
         const metrics = next.ministerMetrics[seatId];
         metrics.publicSupport = clampPercent(metrics.publicSupport + evaluated.publicSupportDelta);
@@ -2907,7 +3140,15 @@ export function resolveQuarter(state, { aiHook = null } = {}) {
         metrics.diligenceBoost = Math.round(boost * 10) / 10;
         metrics.diligence = clampPercent(metrics.diligence + evaluated.diligenceDelta);
       }
-      policyDetails.push({ playerId, seatId, engine: evaluated.engine, effects: evaluated.effects, baraj: evaluated.baraj });
+      if (evaluated.loyaltyDelta) adjustLoyalty(next, seatId, evaluated.loyaltyDelta, 'Politika yazısı etkisi');
+      policyDetails.push({
+        playerId,
+        seatId,
+        engine: evaluated.engine,
+        effects: evaluated.effects,
+        baraj: evaluated.baraj,
+        note: evaluated.packageAggregate ? null : evaluated.note,
+      });
     }
   }
   const roundedBaraj = Math.round(totalBaraj * 10) / 10;
@@ -2923,12 +3164,71 @@ export function resolveQuarter(state, { aiHook = null } = {}) {
     totalEffects: Object.fromEntries(Object.entries(totalEffects).map(([k, v]) => [k, roundIndicator(k, v)])),
     baraj: roundedBaraj,
     engines: [...new Set(policyDetails.map((p) => p.engine))],
+    policyNotes: policyDetails
+      .filter((item) => item.engine === 'ai-hook' && item.note)
+      .map((item) => ({ playerId: item.playerId, seatId: item.seatId, note: item.note })),
   };
   q.resolvedQuarters.push(result);
   q.lastResolution = result;
   pushLog(next, `${q.quarter}. çeyrek çözümlendi: 10 karar + ${policyDetails.length} politika metni uygulandı. Seçimler yıl sonunda açıklanacak.`, 'info');
   if (checkCollapse(next, `${q.quarter}. çeyrek kararları İktidar Barajı'nı tüketti`)) return next;
   return checkCoupRisk(next);
+}
+
+export function resolveQuarter(state, { aiHook = null } = {}) {
+  return runQuarterResolution(state, { aiHook });
+}
+
+/**
+ * Host/çözümleme tarafında opsiyonel async AI hook kullanır. `aiHook.packageMode`
+ * işaretliyse her oyuncunun 3 politika metni tek paket olarak Edge Function'a
+ * gider; değilse her metin ayrı ayrı değerlendirilir. AI hatası/zaman aşımı
+ * durumunda kural tabanlı motor devreye girer.
+ */
+export async function resolveQuarterAsync(state, { aiHook = null } = {}) {
+  if (!state || state.phase === 'collapsed') fail('Hükümet düştüğü için çeyrek çözümlenemez.');
+  if (aiHook !== null && aiHook !== undefined && typeof aiHook !== 'function') fail('AI hook bir fonksiyon olmalı.');
+  const progress = getQuarterProgress(state);
+  if (!progress.ready) fail(`Çeyrek tamamlanmadı: ${progress.decisionCount}/${progress.decisionTotal} karar, ${progress.policyCount}/${progress.policyTotalNeeded} politika metni.`);
+  const preview = clone(state);
+  const q = ensureQuarterSession(preview);
+  if (q.resolved) fail('Bu çeyrek zaten çözümlendi.');
+  if (!aiHook) return runQuarterResolution(state, {});
+  const precomputed = new Map();
+  await Promise.all(
+    Object.entries(q.policyTexts || {}).map(async ([playerId, entries]) => {
+      const player = getPlayer(state, playerId);
+      if (!player) return;
+      const list = Array.isArray(entries) ? entries : [];
+      if (!list.length) return;
+      const baseSeatId = list[0].seatId ?? player.primarySeatId ?? player.seatIds?.[0];
+      const texts = list.map((entry) => String(entry.text ?? ''));
+      if (aiHook.packageMode) {
+        const evaluatedList = await evaluatePolicyPackageAsync(texts, baseSeatId, aiHook, {
+          playerId,
+          playerName: player.name,
+          seatTitle: SEAT_MAP[baseSeatId]?.title ?? baseSeatId,
+          kind: 'quarter_package',
+        });
+        evaluatedList.forEach((evaluated, index) => precomputed.set(`${playerId}:${index}`, evaluated));
+      } else {
+        await Promise.all(
+          list.map(async (entry, index) => {
+            const seatId = entry.seatId ?? player.primarySeatId ?? player.seatIds?.[0];
+            const evaluated = await evaluatePolicyTextAsync(entry.text, seatId, aiHook, {
+              texts,
+              playerId,
+              playerName: player.name,
+              seatTitle: SEAT_MAP[seatId]?.title ?? seatId,
+              kind: 'quarter_policy',
+            });
+            precomputed.set(`${playerId}:${index}`, evaluated);
+          }),
+        );
+      }
+    }),
+  );
+  return runQuarterResolution(state, { precomputed });
 }
 
 export function advanceQuarter(state) {

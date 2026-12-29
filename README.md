@@ -17,25 +17,36 @@ npm install
 npm run dev       # http://localhost:5173
 npm run build     # üretim derlemesi -> dist/
 npm run preview   # dist/ önizlemesi
-npm test          # Vitest (96 test)
+npm test          # Vitest (tüm testler)
 ```
 
 Tarayıcıda açılan kurulum ekranından ülke, oyuncu sayısı (3–6) ve isimler seçilir; **Meclisi Aç** ile oyun başlar. İlerleme tarayıcının `localStorage`'ına otomatik kaydedilir; sayfa kapansa bile kalınan yerden devam edilir.
 
-### Opsiyonel: Gemini API
+### Opsiyonel: AI Edge Function (Supabase)
 
-`.env.example` dosyasını `.env` olarak kopyalayıp doldurun:
+`.env.example` dosyasını `.env` olarak kopyalayıp yalnızca Supabase bağlantısını doldurun:
 
 ```env
-VITE_GEMINI_API_KEY=...
-VITE_GEMINI_MODEL=gemini-2.5-flash
+VITE_SUPABASE_URL=...
+VITE_SUPABASE_ANON_KEY=...
 ```
 
-- Anahtar varsa **AI Danışman** (HUD'daki ✦ butonu) Gemini REST `generateContent` uç noktasını JSON çıktı isteyerek çağırır.
-  - **Serbest Politika Önerisi:** Ülkenin göstergeleri, baraj ve opsiyonel kullanıcı fikrine göre başlık, özet, oyun içi karşılık, tahmini etkiler ve riskler üretir.
-  - **Asgari Ücret Komisyonu:** Girilen teklifin reel değişimini ve sosyal huzur etkisini yorumlar. (Asgari Ücret Komisyonu kartındayken kart başlığındaki kısayoldan doğrudan bu sekmeyle açılır.)
-- Anahtar yoksa, istek başarısız olursa veya yanıt ayrıştırılamazsa servis `source: 'fallback'` ile **yedek şablonlara** düşer ve arayüzde nedeni gösterilir. Oyun her iki durumda da tam çalışır.
-- **Güvenlik notu:** `VITE_` önekli değişkenler tarayıcı paketine gömülür. Bu prototipte istekler doğrudan tarayıcıdan gider; herkese açık bir dağıtımda anahtarı sunucu tarafına (ör. küçük bir proxy veya Supabase Edge Function) taşıyın.
+AI sağlayıcı API anahtarları **asla** tarayıcıya gömülmez (`VITE_` öneki kullanılmaz). Yalnızca Supabase Edge Function secrets içinde tutulur:
+
+```bash
+supabase secrets set GEMINI_API_KEY=...
+# veya
+supabase secrets set OPENAI_API_KEY=...
+supabase functions deploy ai-policy --no-verify-jwt
+```
+
+`supabase/functions/ai-policy` Edge Function'ı üç modda çalışır:
+
+- **Politika Uygulayıcı (`mode: 'policy'`):** Çeyrekte yazılan en fazla 3 politikayı ve ülke özetini değerlendirir; `inflation`, `gdp`, `budget`, `publicSupport`, `loyalty`, `diligence` etkileri ile kısa gazete/sonuç cümlesi döndürür. Dönen sayılar `engine.js` içinde güvenli aralıklara clamp'lenir ve oyunun gerçek state'ine uygulanır.
+- **AI Danışman (`mode: 'advisor'`):** HUD'daki AI Danışman butonundan serbest politika önerisi ister (başlık, özet, tahmini etkiler ve riskler).
+- **Asgari Ücret Komisyonu (`mode: 'minimum_wage'`):** Girilen teklifin reel değişimini ve sosyal huzur etkisini yorumlar.
+
+Edge Function yapılandırılmamışsa, istek başarısız olursa, zaman aşımına uğrarsa veya geçersiz JSON dönerse oyun sessizce deterministik/kural tabanlı motora veya yedek şablonlara düşer. Oyun her durumda tam çalışır.
 
 ---
 
@@ -223,5 +234,5 @@ Prototip bilinçli olarak "tek ekran / pass-and-play" çalışır; ancak motor v
 ## Yayın Notu (GitHub Pages / Oda Modu)
 
 - Vite `base: './'` ayarı GitHub Pages alt dizin yayınları için uygundur (`dist/` içeriğini yayınlayın).
-- `.env` içine `VITE_SUPABASE_URL` ve `VITE_SUPABASE_ANON_KEY` eklenirse 6 haneli oda kodu ile Supabase Realtime senkronu açılır.
+- `.env` içine `VITE_SUPABASE_URL` ve `VITE_SUPABASE_ANON_KEY` eklenirse 6 haneli oda kodu ile Supabase Realtime senkronu ve `ai-policy` Edge Function çağrıları (politika, danışman, asgari ücret) açılır.
 - Env yoksa uygulama **local-fallback** modunda çalışır (tek cihaz/aynı tarayıcı sekmesi); mevcut tek-cihaz akışı bozulmaz.
