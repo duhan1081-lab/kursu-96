@@ -1647,6 +1647,7 @@ export function castPresidentVote(state, voterId, candidateId) {
   if (!pe || pe.resolved) fail('Oylama kapalı.');
   if (!next.players.some((p) => p.id === voterId)) fail('Geçersiz seçmen.');
   if (!pe.candidates.includes(candidateId)) fail('Geçersiz aday.');
+  if (voterId === candidateId) fail('Kendine oy veremezsin.');
   pe.votes[voterId] = candidateId;
 
   const allVoted = next.players.every((p) => pe.votes[p.id]);

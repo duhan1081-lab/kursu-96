@@ -80,30 +80,46 @@ export default function LobbyScene({ game, room, localPlayerId = null, onUpdateS
             <div className="mt-4 grid gap-3 md:grid-cols-2">
               {game.players.map((voter) => {
                 const votedFor = allVotes[voter.id];
-                const canVoteThisRow = !roomMode ? true : (myPlayerId ? voter.id === myPlayerId : false);
-                const isMine = myPlayerId && voter.id === myPlayerId;
+                const isMine = Boolean(myPlayerId && voter.id === myPlayerId);
+                const canVoteThisRow = !roomMode ? true : isMine;
+                const showButtons = canVoteThisRow;
+                const statusText = roomMode
+                  ? (isMine
+                      ? (votedFor ? `Oy verdi: ${game.players.find((p)=>p.id===votedFor)?.name ?? ''}` : 'Oy bekleniyor')
+                      : (votedFor ? 'Oy verdi' : 'Bekleniyor...'))
+                  : (votedFor ? `Oy verdi: ${game.players.find((p)=>p.id===votedFor)?.name ?? ''}` : 'Oy bekleniyor');
                 return (
                   <div key={voter.id} className={`border-2 p-3 ${isMine ? 'border-teal bg-teal/5' : 'border-ink/25 bg-white/50'}`}>
                     <div className="flex items-center gap-2">
                       <PixelAvatar variant={voter.avatar || 'president'} size={38} />
                       <div>
                         <div className="font-news text-lg font-bold uppercase leading-none">{voter.name} {isMine ? <span className="text-[11px] font-sans normal-case text-teal">(Sen)</span> : ''}</div>
-                        <div className="font-crt text-sm text-ink/55">{votedFor ? `Oy verdi: ${game.players.find((p)=>p.id===votedFor)?.name ?? ''}` : (canVoteThisRow ? 'Oy bekleniyor' : 'Oyunu kendi cihazından verecek')}</div>
+                        <div className="font-crt text-sm text-ink/55">{statusText}</div>
                       </div>
                     </div>
-                    <div className="mt-2 flex flex-wrap gap-1.5">
-                      {(pe?.candidates || []).map((candId) => {
-                        const cand = game.players.find((p) => p.id === candId);
-                        if (!cand) return null;
-                        const selected = votedFor === candId;
-                        const disabled = Boolean(votedFor) || !canVoteThisRow;
-                        return (
-                          <button key={candId} type="button" disabled={disabled} onClick={() => onCastPresidentVote?.(voter.id, candId)} className={`border-2 px-2 py-1 text-xs font-semibold ${selected ? 'border-ink bg-ink text-gold' : 'border-ink/25 bg-paper hover:bg-white disabled:opacity-60'}`}>
-                            {cand.name}
-                          </button>
-                        );
-                      })}
-                    </div>
+                    {showButtons && (
+                      <div className="mt-2 flex flex-wrap gap-1.5">
+                        {(pe?.candidates || []).map((candId) => {
+                          const cand = game.players.find((p) => p.id === candId);
+                          if (!cand) return null;
+                          const selected = votedFor === candId;
+                          const isSelfCandidate = candId === voter.id;
+                          const disabled = Boolean(votedFor) || isSelfCandidate;
+                          return (
+                            <button
+                              key={candId}
+                              type="button"
+                              disabled={disabled}
+                              title={isSelfCandidate ? 'Kendine oy veremezsin' : undefined}
+                              onClick={() => onCastPresidentVote?.(voter.id, candId)}
+                              className={`border-2 px-2 py-1 text-xs font-semibold ${selected ? 'border-ink bg-ink text-gold' : 'border-ink/25 bg-paper hover:bg-white disabled:cursor-not-allowed disabled:opacity-40'}`}
+                            >
+                              {cand.name}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -117,7 +133,7 @@ export default function LobbyScene({ game, room, localPlayerId = null, onUpdateS
                   return <span key={candId} className="border-2 border-ink/20 bg-white px-2 py-1 font-crt text-sm">{cand?.name}: <strong>{counts[candId] || 0}</strong></span>;
                 })}
               </div>
-              <p className="mt-3 text-xs text-ink/55">{roomMode ? 'Online oda: herkes sadece kendi adına oy verebilir.' : 'Tek cihaz / pass-and-play: oylar aynı ekrandan sırayla verilebilir.'}</p>
+              <p className="mt-3 text-xs text-ink/55">{roomMode ? 'Online oda: yalnızca kendi oyunu kullanabilirsin (kendine oy verilemez).' : 'Tek cihaz / pass-and-play: oylar aynı ekrandan sırayla verilebilir (kendine oy verilemez).'}</p>
             </div>
           </div>
         </div>

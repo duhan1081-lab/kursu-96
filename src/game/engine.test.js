@@ -1200,19 +1200,19 @@ describe('Lobi / Cumhurbaşkanı seçimi / Kabine atama', () => {
     state = updateLobbySlot(state, 'slot4', { name: 'D', avatar: 'interior' });
     state = startPresidentElection(state);
     const ids = state.players.map((p) => p.id);
-    // round 1 tie: 2 votes for A, 2 votes for B
-    state = castPresidentVote(state, ids[0], ids[0]);
+    // round 1 tie: 2 votes for A, 2 votes for B (self-vote yok)
+    state = castPresidentVote(state, ids[0], ids[1]);
     state = castPresidentVote(state, ids[1], ids[0]);
-    state = castPresidentVote(state, ids[2], ids[1]);
+    state = castPresidentVote(state, ids[2], ids[0]);
     state = castPresidentVote(state, ids[3], ids[1]);
     expect(state.phase).toBe('president_vote');
     expect(state.presidentElection.round).toBe(2);
     expect(state.presidentElection.candidates.sort()).toEqual([ids[0], ids[1]].sort());
 
-    // round 2 tie again -> random among tied
-    state = castPresidentVote(state, ids[0], ids[0]);
+    // round 2 tie again -> random among tied (self-vote yok)
+    state = castPresidentVote(state, ids[0], ids[1]);
     state = castPresidentVote(state, ids[1], ids[0]);
-    state = castPresidentVote(state, ids[2], ids[1]);
+    state = castPresidentVote(state, ids[2], ids[0]);
     state = castPresidentVote(state, ids[3], ids[1]);
     expect(state.phase).toBe('cabinet_assign');
     expect([ids[0], ids[1]]).toContain(state.presidentElection.winnerId);
@@ -1226,7 +1226,7 @@ describe('Lobi / Cumhurbaşkanı seçimi / Kabine atama', () => {
     state = updateLobbySlot(state, 'slot3', { name: 'C', avatar: 'trade' });
     state = startPresidentElection(state);
     const [a,b,c] = state.players.map((p) => p.id);
-    state = castPresidentVote(state, a, a);
+    state = castPresidentVote(state, a, b);
     state = castPresidentVote(state, b, a);
     state = castPresidentVote(state, c, a);
     expect(state.phase).toBe('cabinet_assign');
@@ -1306,3 +1306,20 @@ describe('Online lobi faz geçişi ve host otoritesi', () => {
     expect(canHostStartGame({ role: 'guest' })).toBe(true); // oda kodu yoksa yerel oyun
   });
 });
+
+  it('cumhurbaşkanı seçiminde kendine oy vermek reddedilir', () => {
+    let state = createLobbyGame({ countryId: 'tr', playerCount: 3, hostName: 'A', hostAvatar: 'president' });
+    state = updateLobbySlot(state, 'slot2', { name: 'B', avatar: 'treasury' });
+    state = updateLobbySlot(state, 'slot3', { name: 'C', avatar: 'trade' });
+    state = startPresidentElection(state);
+    const [a, b, c] = state.players.map((p) => p.id);
+    expect(() => castPresidentVote(state, a, a)).toThrow(/Kendine oy veremezsin/);
+    expect(() => castPresidentVote(state, b, b)).toThrow(/Kendine oy veremezsin/);
+    // geçerli oylar hâlâ çalışır
+    state = castPresidentVote(state, a, b);
+    state = castPresidentVote(state, b, c);
+    state = castPresidentVote(state, c, a);
+    // 1-1-1 eşitlik -> 2. tur
+    expect(state.phase).toBe('president_vote');
+    expect(state.presidentElection.round).toBe(2);
+  });
