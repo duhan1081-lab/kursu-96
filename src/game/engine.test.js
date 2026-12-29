@@ -29,6 +29,9 @@ import {
   assignCabinetSeat,
   confirmCabinet,
   canLocalPlayerVote,
+  createHostedLobby,
+  applyLobbyJoinRequest,
+  canHostStartGame,
   createGame,
   getActiveDecision,
   getPresidentDecision,
@@ -1241,5 +1244,65 @@ describe('Lobi / Cumhurbaşkanı seçimi / Kabine atama', () => {
     expect(bPlayer.seatIds).toContain('education');
     expect(state.seats.treasury).toBe(b);
     expect(state.seats.trade).toBe(b);
+  });
+});
+
+describe('Online lobi faz geçişi ve host otoritesi', () => {
+  it('Oda Kur: host lobisi lobby fazında açılır, sadece Slot 1 doludur', () => {
+    const state = createHostedLobby({
+      countryId: 'tr',
+      playerCount: 4,
+      hostName: 'PC Host',
+      hostAvatar: 'anchor_tarik',
+      roomCode: '482913',
+    });
+    expect(state.phase).toBe('lobby');
+    expect(getScene(state.phase)).toBe('lobby');
+    expect(state.lobby.code).toBe('482913');
+    expect(state.lobby.capacity).toBe(4);
+    expect(state.lobby.slots).toHaveLength(4);
+    expect(state.lobby.slots[0]).toMatchObject({ name: 'PC Host', avatar: 'anchor_tarik', connected: true, isHost: true });
+    for (const idx of [1, 2, 3]) {
+      expect(state.lobby.slots[idx].name).toBe('');
+      expect(state.lobby.slots[idx].connected).toBe(false);
+      expect(state.lobby.slots[idx].isHost).toBe(false);
+    }
+  });
+
+  it('kodla katılan telefon host kapasitesini ve slotlarını devralır (4 kişilik oda)', () => {
+    let host = createHostedLobby({ countryId: 'tr', playerCount: 4, hostName: 'PC Host', hostAvatar: 'president', roomCode: '111222' });
+    const guestA = applyLobbyJoinRequest(host, { name: 'Telefon', avatar: 'treasury', clientId: 'phone-1' });
+    expect(guestA.ack).toMatchObject({ clientId: 'phone-1', slotId: 'slot2', playerId: host.players[1].id });
+    host = guestA.state;
+    expect(host.lobby.capacity).toBe(4);
+    expect(host.lobby.slots[1]).toMatchObject({ name: 'Telefon', avatar: 'treasury', connected: true });
+    expect(host.lobby.slots[2]).toMatchObject({ name: '', connected: false });
+    expect(host.lobby.slots[3]).toMatchObject({ name: '', connected: false });
+
+    const guestB = applyLobbyJoinRequest(host, { name: 'Ikinci', avatar: 'education', clientId: 'phone-2' });
+    host = guestB.state;
+    expect(guestB.ack).toMatchObject({ clientId: 'phone-2', slotId: 'slot3', playerId: host.players[2].id });
+    expect(host.lobby.slots[2]).toMatchObject({ name: 'Ikinci', avatar: 'education', connected: true });
+    expect(host.lobby.slots[3].connected).toBe(false);
+
+    // snapshot another client sees
+    const snapshot = normalizeGameState(JSON.parse(JSON.stringify(host)));
+    expect(snapshot.lobby.capacity).toBe(4);
+    expect(snapshot.lobby.slots.map((slot) => slot.name)).toEqual(['PC Host', 'Telefon', 'Ikinci', '']);
+    expect(snapshot.lobby.slots[1].avatar).toBe('treasury');
+  });
+
+  it('dolu odada yeni katılım reddedilir', () => {
+    let host = createHostedLobby({ countryId: 'tr', playerCount: 3, hostName: 'Host', hostAvatar: 'president', roomCode: '333444' });
+    host = applyLobbyJoinRequest(host, { name: 'P2', avatar: 'trade', clientId: 'c2' }).state;
+    host = applyLobbyJoinRequest(host, { name: 'P3', avatar: 'foreign', clientId: 'c3' }).state;
+    expect(() => applyLobbyJoinRequest(host, { name: 'P4', avatar: 'education', clientId: 'c4' })).toThrow(/boş slot yok/);
+  });
+
+  it('başlatma/meclisi açma yetkisi sadece hosttadır', () => {
+    expect(canHostStartGame({ code: '123456', role: 'host' })).toBe(true);
+    expect(canHostStartGame({ code: '123456', role: 'guest' })).toBe(false);
+    expect(canHostStartGame(null)).toBe(true); // tek cihaz / pass-and-play
+    expect(canHostStartGame({ role: 'guest' })).toBe(true); // oda kodu yoksa yerel oyun
   });
 });

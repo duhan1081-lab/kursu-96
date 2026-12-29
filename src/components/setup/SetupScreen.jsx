@@ -4,6 +4,7 @@ import { COUNTRIES, COUNTRY_MAP, TERM_YEARS, getCountryStart } from '../../data/
 import { SEAT_MAP, describeSeatList, seatsForPlayerCount } from '../../data/seats';
 import { formatIndicatorValue } from '../../data/indicators';
 import { aiStatus } from '../../services/ai';
+import { describeRoomConnection } from '../../services/room';
 import Flag from '../ui/Flag';
 import PixelAvatar from '../ui/PixelAvatar';
 
@@ -88,10 +89,29 @@ export default function SetupScreen({ onStart, onStartLobby, initialSetup, onOpe
   const [roomBusy, setRoomBusy] = useState(false);
   const [roomMsg, setRoomMsg] = useState('');
 
+  const roomConn = describeRoomConnection(room);
+
+  const buildStartPayload = () => ({
+    countryId,
+    playerCount,
+    playerNames: names.slice(0, playerCount).map((name, index) => name.trim() || DEFAULT_NAMES[index]),
+    playerAvatars: avatars.slice(0, playerCount),
+    hostName: (names[0] || '').trim() || DEFAULT_NAMES[0],
+    hostAvatar: avatars[0],
+    roomCode: room?.code ?? null,
+  });
+
   const handleHostRoom = async () => {
-    try { setRoomBusy(true); setRoomMsg(''); const meta = await onHostRoom?.(); if (meta?.code) setRoomMsg(`Oda kuruldu: ${meta.code}`); }
-    catch (e) { setRoomMsg(String(e?.message || e)); }
-    finally { setRoomBusy(false); }
+    try {
+      setRoomBusy(true);
+      setRoomMsg('');
+      const meta = await onHostRoom?.(buildStartPayload());
+      if (meta?.code) setRoomMsg(`Oda kuruldu: ${meta.code}`);
+    } catch (e) {
+      setRoomMsg(String(e?.message || e));
+    } finally {
+      setRoomBusy(false);
+    }
   };
   const handleJoinRoom = async () => {
     try {
@@ -111,15 +131,7 @@ export default function SetupScreen({ onStart, onStartLobby, initialSetup, onOpe
   };
 
   const handleStart = () => {
-    const payload = {
-      countryId,
-      playerCount,
-      playerNames: names.slice(0, playerCount).map((name, index) => name.trim() || DEFAULT_NAMES[index]),
-      playerAvatars: avatars.slice(0, playerCount),
-      hostName: (names[0] || '').trim() || DEFAULT_NAMES[0],
-      hostAvatar: avatars[0],
-      roomCode: room?.code ?? null,
-    };
+    const payload = buildStartPayload();
     if (onStartLobby) onStartLobby(payload);
     else onStart(payload);
   };
@@ -373,12 +385,12 @@ export default function SetupScreen({ onStart, onStartLobby, initialSetup, onOpe
                 <div className="flex items-center justify-between gap-2">
                   <div>
                     <div className="font-pixel text-[7px] uppercase tracking-wider text-brick">Oda (Çoklu Cihaz / Realtime)</div>
-                    <div className="mt-1 text-xs leading-snug text-ink/65">Supabase env varsa Realtime, yoksa local-fallback (sadece aynı cihaz/sekme) kullanılır.</div>
+                    <div className="mt-1 text-xs leading-snug text-ink/65">Oda Kur: 6 haneli oda açar ve lobiye geçer. Katıl: kod + ad + piksel karakterle host'un lobisine bağlanır.</div>
                   </div>
                   <div className="flex items-center gap-2">
                     {room?.code && <span className="border-2 border-ink bg-ink px-2 py-1 font-pixel text-[8px] text-gold">{room.code}</span>}
-                    <span className={`border-2 px-2 py-1 font-pixel text-[7px] uppercase ${room?.configured || (room?.code && room?.mode === 'supabase') ? 'border-teal bg-teal/10 text-teal' : 'border-mustard bg-mustard/10 text-[#8a5a12]'}`}>
-                      {room?.code ? ((room?.configured || room?.mode === 'supabase') ? 'Canlı Bağlantı (Supabase)' : 'Yerel Yedek (Sadece Aynı Cihaz)') : (ai.offline ? 'Yerel Yedek (Sadece Aynı Cihaz)' : 'Bağlantı Hazır')}
+                    <span className={`border-2 px-2 py-1 font-pixel text-[7px] uppercase ${roomConn.tone === 'ok' ? 'border-teal bg-teal/10 text-teal' : roomConn.tone === 'error' ? 'border-brick bg-brick/10 text-brick' : roomConn.tone === 'wait' ? 'border-ink/40 bg-white/60 text-ink/60' : 'border-mustard bg-mustard/10 text-[#8a5a12]'}`}>
+                      {roomConn.label}
                     </span>
                   </div>
                 </div>
@@ -392,8 +404,9 @@ export default function SetupScreen({ onStart, onStartLobby, initialSetup, onOpe
                   <button type="button" disabled={roomBusy} onClick={handleJoinRoom} className="btn-pixel !px-3 !py-2 !text-[8px]">Katıl</button>
                   {room?.code && <button type="button" disabled={roomBusy} onClick={() => { onLeaveRoom?.(); setRoomMsg('Oda bağlantısı bırakıldı.'); }} className="btn-pixel !px-3 !py-2 !text-[8px] !bg-[#8c3229] !text-paper">Ayrıl</button>}
                 </div>
-                {(roomMsg || room?.code) && <div className="mt-2 font-crt text-sm text-ink/60">{roomMsg || `Aktif oda: ${room.code} (${(room.configured || room.mode === 'supabase') ? 'Supabase' : 'local-fallback'})`}</div>}
-                {room?.code && !(room?.configured || room?.mode === 'supabase') && <div className="mt-1 text-xs text-[#8a5a12]">Uyarı: Supabase env yok. Bu mod sadece aynı cihaz/sekmede çalışır; farklı cihazlar arası senkron olmaz.</div>}
+                {(roomMsg || room?.code) && <div className="mt-2 font-crt text-sm text-ink/60">{roomMsg || `Aktif oda: ${room.code} (${roomConn.label})`}</div>}
+                {roomConn.warning && <div className="mt-1 text-xs text-[#8a5a12]">{roomConn.warning}</div>}
+                {!roomConn.connected && roomConn.tone === 'error' && <div className="mt-1 text-xs text-brick">Oda kurulunca bağlantı yeniden denenecek; bağlanamazsa yerel yedeğe düşer.</div>}
               </div>
 
               <button type="button" onClick={handleStart} className="btn-pixel btn-primary group w-full !py-3.5 !text-[12px]">

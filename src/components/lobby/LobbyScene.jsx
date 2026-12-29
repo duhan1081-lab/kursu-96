@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
-import { Crown, Users, Check, ArrowRight, Shuffle, Shield, AlertTriangle } from 'lucide-react';
+import { Crown, Users, Check, ArrowRight, Shuffle, Shield, AlertTriangle, Lock } from 'lucide-react';
+import { describeRoomConnection } from '../../services/room';
 import PixelAvatar from '../ui/PixelAvatar';
 import { SEAT_MAP } from '../../data/seats';
 import { AVATAR_PRESETS } from '../../game/engine';
@@ -40,10 +41,13 @@ export default function LobbyScene({ game, room, localPlayerId = null, onUpdateS
   const [joinAvatar, setJoinAvatar] = useState(AVATAR_PRESETS[1]);
   const lobby = game.lobby;
   const slots = lobby?.slots || [];
-  const isHost = !room || room.role === 'host';
+  const isHost = !room?.code || room.role === 'host';
   const phase = game.phase;
   const roomMode = Boolean(room?.code);
-  const myPlayerId = localPlayerId || (roomMode && room?.role === 'host' ? (game.players?.[0]?.id ?? null) : null);
+  const roomConn = describeRoomConnection(room);
+  const myPlayerId = roomMode
+    ? (localPlayerId || (room?.role === 'host' ? (game.players?.[0]?.id ?? null) : null))
+    : null;
 
   const filledCount = slots.filter((s) => s.name?.trim()).length;
 
@@ -76,7 +80,7 @@ export default function LobbyScene({ game, room, localPlayerId = null, onUpdateS
             <div className="mt-4 grid gap-3 md:grid-cols-2">
               {game.players.map((voter) => {
                 const votedFor = allVotes[voter.id];
-                const canVoteThisRow = !roomMode || !myPlayerId ? true : voter.id === myPlayerId;
+                const canVoteThisRow = !roomMode ? true : (myPlayerId ? voter.id === myPlayerId : false);
                 const isMine = myPlayerId && voter.id === myPlayerId;
                 return (
                   <div key={voter.id} className={`border-2 p-3 ${isMine ? 'border-teal bg-teal/5' : 'border-ink/25 bg-white/50'}`}>
@@ -208,16 +212,16 @@ export default function LobbyScene({ game, room, localPlayerId = null, onUpdateS
             <div className="flex items-center gap-2 flex-wrap justify-end">
               {room?.code && <div className="border-2 border-ink bg-ink px-3 py-2 font-pixel text-[9px] uppercase text-gold">ODA {room.code}</div>}
               {room?.code && (
-                <div className={`border-2 px-3 py-2 font-pixel text-[7px] uppercase ${(room?.configured || room?.mode === 'supabase') ? 'border-teal bg-teal/10 text-teal' : 'border-mustard bg-mustard/10 text-[#8a5a12]'}`}>
-                  {(room?.configured || room?.mode === 'supabase') ? 'Canlı Bağlantı (Supabase)' : 'Yerel Yedek (Sadece Aynı Cihaz)'}
+                <div className={`border-2 px-3 py-2 font-pixel text-[7px] uppercase ${roomConn.tone === 'ok' ? 'border-teal bg-teal/10 text-teal' : roomConn.tone === 'error' ? 'border-brick bg-brick/10 text-brick' : roomConn.tone === 'wait' ? 'border-ink/40 bg-white/60 text-ink/60' : 'border-mustard bg-mustard/10 text-[#8a5a12]'}`}>
+                  {roomConn.label}
                 </div>
               )}
               <div className="border-2 border-ink/25 bg-white px-3 py-2 font-crt text-base">{filledCount}/{lobby?.capacity ?? slots.length} dolu</div>
             </div>
           </div>
-          {room?.code && !(room?.configured || room?.mode === 'supabase') && (
-            <div className="mt-3 border-2 border-mustard bg-mustard/10 px-3 py-2 text-sm text-[#7a4f10]">
-              Supabase env yok: bu lobi yalnızca aynı cihaz/sekmede senkron olur. Farklı cihazlar için VITE_SUPABASE_URL ve VITE_SUPABASE_ANON_KEY gerekir.
+          {room?.code && roomConn.warning && (
+            <div className={`mt-3 border-2 px-3 py-2 text-sm ${roomConn.tone === 'error' ? 'border-brick bg-brick/10 text-brick' : 'border-mustard bg-mustard/10 text-[#7a4f10]'}`}>
+              {roomConn.warning}
             </div>
           )}
 
@@ -227,9 +231,10 @@ export default function LobbyScene({ game, room, localPlayerId = null, onUpdateS
             ))}
           </div>
 
-          {!isHost && (
+          {!isHost && !myPlayerId && (
             <div className="mt-4 border-2 border-ink/20 bg-[#f7f0df] p-3">
               <div className="font-pixel text-[7px] uppercase tracking-wider text-brick">Odaya Katıl</div>
+              <div className="mt-1 text-xs text-ink/60">{room?.pendingName ? `"${room.pendingName}" slota ekleniyor...` : 'Adını ve piksel karakterini seçip slota gir.'}</div>
               <div className="mt-2 flex flex-wrap gap-2">
                 <input value={joinName} onChange={(e)=>setJoinName(e.target.value)} maxLength={18} placeholder="Adın" className="border-2 border-ink/25 bg-white px-2 py-1.5 text-sm" />
                 <select value={joinAvatar} onChange={(e)=>setJoinAvatar(e.target.value)} className="border-2 border-ink/25 bg-white px-2 py-1.5 text-sm">
@@ -244,7 +249,9 @@ export default function LobbyScene({ game, room, localPlayerId = null, onUpdateS
             <p className="text-xs text-ink/60">Host beklemeyi atlayabilir; boş slotlar varsayılan adla başlar. Faz geçişlerinde "okudum/anladım" kilidi yok.</p>
             <div className="flex gap-2">
               {isHost && <button type="button" onClick={() => onSkip?.()} className="btn-pixel !px-3 !py-2 !text-[8px] !bg-white !text-ink">Atla</button>}
-              {isHost && <button type="button" onClick={() => onStartElection?.()} className="btn-pixel btn-primary !py-3"><Crown size={14} /> Cumhurbaşkanı Seçimine Geç</button>}
+              <button type="button" disabled={!isHost} onClick={() => onStartElection?.()} className="btn-pixel btn-primary !py-3 disabled:cursor-not-allowed disabled:opacity-50" title={isHost ? 'Oyunu başlat' : 'Sadece host oyunu başlatabilir'}>
+                {isHost ? <Crown size={14} /> : <Lock size={14} />} {isHost ? 'Oyunu Başlat (Cumhurbaşkanı Seçimi)' : 'Sadece Host Başlatabilir'}
+              </button>
             </div>
           </div>
         </div>

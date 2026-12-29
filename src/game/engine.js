@@ -1550,6 +1550,51 @@ export function joinLobby(state, { name, avatar } = {}) {
   return next;
 }
 
+export function createHostedLobby({ countryId = 'tr', playerCount = 6, hostName = 'Oyuncu 1', hostAvatar = 'president', roomCode = null } = {}) {
+  const state = createLobbyGame({ countryId, playerCount, hostName, hostAvatar, roomCode });
+  const safeHostName = (hostName || '').trim() || 'Oyuncu 1';
+  const safeHostAvatar = AVATAR_PRESETS.includes(hostAvatar) ? hostAvatar : 'president';
+  state.lobby.slots.forEach((slot, idx) => {
+    if (idx === 0) {
+      slot.name = safeHostName;
+      slot.avatar = safeHostAvatar;
+      slot.connected = true;
+      slot.isHost = true;
+    } else {
+      slot.name = '';
+      slot.connected = false;
+      slot.isHost = false;
+    }
+    if (state.players[idx]) {
+      state.players[idx].name = slot.name || `Oyuncu ${idx + 1}`;
+      state.players[idx].avatar = slot.avatar;
+    }
+  });
+  return state;
+}
+
+export function applyLobbyJoinRequest(state, { name, avatar, clientId = null } = {}) {
+  const before = Array.isArray(state?.lobby?.slots) ? state.lobby.slots : [];
+  const prevEmpty = before.find((s) => !s.connected && !(s.name || '').trim());
+  const next = joinLobby(state, { name, avatar });
+  const after = next.lobby.slots;
+  const assigned = (prevEmpty && after.find((s) => s.id === prevEmpty.id)) || after.find((s) => s.name === (name || '').trim()) || after[after.length - 1];
+  const idx = after.findIndex((s) => s.id === assigned?.id);
+  return {
+    state: next,
+    ack: {
+      type: 'join_ack',
+      clientId: clientId ?? null,
+      slotId: assigned?.id ?? null,
+      playerId: idx >= 0 ? (next.players[idx]?.id ?? null) : null,
+    },
+  };
+}
+
+export function canHostStartGame(room) {
+  return !room?.code || room?.role === 'host';
+}
+
 export function canStartLobby(state) {
   normalizeLobby(state);
   return state.lobby.slots.every((s) => (s.name || '').trim().length > 0);
