@@ -8,12 +8,19 @@ import { getCardForSeat } from '../../data/ministryCards';
 import {
   CENSURE_PENALTY,
   CONFIDENCE_BONUS,
+  POLICY_TEXT_SLOTS,
+  QUARTER_DECISION_DEFS,
+  QUARTERS_PER_YEAR,
   VETO_COST,
+  canPlayerActForSeat,
   getActiveDecision,
   getActiveVoter,
+  getMinisterMetricRows,
   getPlayerBySeat,
   getPresident,
   getPresidentDecision,
+  getQuarterProgress,
+  getQuarterView,
   isAligned,
 } from '../../game/engine';
 import EffectChips from '../ui/EffectChips';
@@ -265,7 +272,7 @@ function StagePanel({ game, speaker, activeSeatId, activePlayerId }) {
   );
 }
 
-function OptionCard({ letter, title, description, effects, baraj, capital, aligned, badge, actionLabel, onSelect, hotkey, note, extra }) {
+function OptionCard({ letter, title, description, effects, baraj, capital, aligned, badge, actionLabel, onSelect, hotkey, note, extra, disabled = false }) {
   return (
     <article
       className={`flex h-full flex-col border-[3px] border-ink bg-[#fbf5e6] p-3 shadow-pixelSm transition-transform duration-150 hover:-translate-y-0.5 hover:shadow-pixel ${
@@ -296,7 +303,7 @@ function OptionCard({ letter, title, description, effects, baraj, capital, align
       )}
       {note && <p className="mt-2 text-[11px] italic leading-snug text-ink/55">{note}</p>}
       <div className="mt-auto pt-3">
-        <button type="button" onClick={onSelect} className="btn-pixel btn-primary w-full !py-2 !text-[9px]">
+        <button type="button" disabled={disabled} onClick={onSelect} className="btn-pixel btn-primary w-full !py-2 !text-[9px] disabled:cursor-not-allowed disabled:opacity-50">
           {actionLabel}
           <span className="ml-0.5 inline-flex h-4 min-w-4 items-center justify-center border border-paper/50 px-1 font-pixel text-[7px] text-paper/90">{hotkey}</span>
         </button>
@@ -355,6 +362,232 @@ function VoteTally({ game, showRemaining = true }) {
   );
 }
 
+function MinisterMetricsPanel({ game }) {
+  const rows = getMinisterMetricRows(game);
+  return (
+    <div className="mx-auto mb-2.5 w-full max-w-4xl border-2 border-paper/15 bg-[#120e0b]/90 px-3 py-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="font-pixel text-[7px] uppercase tracking-wider text-paper/55">Bakan Metrikleri</span>
+        <span className="font-crt text-[12px] leading-none text-paper/40">Sadakat • Halk Desteği • Çalışkanlık</span>
+      </div>
+      <div className="mt-1.5 grid gap-1 sm:grid-cols-2 lg:grid-cols-3">
+        {rows.map((row) => (
+          <div
+            key={row.seatId}
+            className={`flex items-center justify-between gap-2 border px-2 py-1 font-crt text-[12px] leading-none ${
+              row.coupRisk ? 'border-brick bg-brick/20 text-[#ffb4aa]' : 'border-paper/10 bg-black/20 text-paper/70'
+            }`}
+            title={row.coupRisk ? `Darbe/muhtıra riski: ${Math.round(row.riskScore)}` : `${row.seatTitle} — ${row.playerName ?? 'boş'}`}
+          >
+            <span className="truncate font-news text-sm font-semibold uppercase leading-none text-paper/80">{row.seatLabel}</span>
+            <span>
+              Sad {row.loyalty} • Dest {Math.round(row.publicSupport)} • Çlk {Math.round(row.diligence)}
+              {row.coupRisk ? ' • RİSK' : ''}
+            </span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function QuarterPanel({ game, localPlayerId, onQuarterDecision, onPolicyText, onResolveQuarter, onAdvanceQuarter, isHost = true }) {
+  const progress = getQuarterProgress(game);
+  const qView = getQuarterView(game, localPlayerId || null);
+  const [selectedActorId, setSelectedActorId] = useState('');
+  const [policyText, setPolicyText] = useState('');
+  const seatPlayers = (game.players || []).filter((player) => Array.isArray(player.seatIds) && player.seatIds.length > 0);
+  const effectiveActorId = localPlayerId || selectedActorId || seatPlayers[0]?.id || null;
+  const myPlayer = seatPlayers.find((player) => player.id === effectiveActorId) || null;
+  const myPolicyCount = effectiveActorId ? (progress.policyCounts[effectiveActorId] ?? 0) : 0;
+  const myPolicyEntries = effectiveActorId ? (qView.myPolicyTexts?.[effectiveActorId] ?? []) : [];
+  const myDecisions = qView.myDecisions ?? {};
+  const resolution = qView.resolution;
+  const canWrite = Boolean(myPlayer) && myPolicyCount < POLICY_TEXT_SLOTS && !progress.resolved;
+  const hiddenChoices = game.quarterSession?.hiddenChoiceCount ?? 0;
+  const hiddenWriters = game.quarterSession?.hiddenPolicyWriterCount ?? 0;
+
+  const submitPolicy = () => {
+    const clean = policyText.trim();
+    if (!clean || !canWrite || !effectiveActorId) return;
+    onPolicyText?.(clean, effectiveActorId);
+    setPolicyText('');
+  };
+
+  return (
+    <div className="mx-auto mb-2.5 w-full max-w-4xl border-2 border-paper/15 bg-[#120e0b]/95 px-3 py-2.5 text-paper">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-paper/10 pb-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="font-pixel text-[7px] uppercase tracking-wider text-gold">Çeyrek Kararları & Politika Yazımı</span>
+          <span className="border border-paper/20 bg-black/30 px-1.5 py-0.5 font-crt text-sm leading-none text-paper/70">
+            {progress.quarter}/{QUARTERS_PER_YEAR}. çeyrek
+          </span>
+          <span className="border border-paper/20 bg-black/30 px-1.5 py-0.5 font-crt text-sm leading-none text-paper/70">
+            Karar {progress.decisionCount}/{progress.decisionTotal}
+          </span>
+          <span className="border border-paper/20 bg-black/30 px-1.5 py-0.5 font-crt text-sm leading-none text-paper/70">
+            Politika {progress.policyCount}/{progress.policyTotalNeeded}
+          </span>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {!localPlayerId && seatPlayers.length > 0 && (
+            <label className="flex items-center gap-1.5 font-crt text-sm leading-none text-paper/55">
+              Sıradaki oyuncu
+              <select
+                value={effectiveActorId ?? ''}
+                onChange={(event) => setSelectedActorId(event.target.value)}
+                className="border border-paper/25 bg-[#1c1512] px-1.5 py-1 text-paper"
+              >
+                {seatPlayers.map((player) => (
+                  <option key={player.id} value={player.id}>
+                    {player.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {localPlayerId && myPlayer && (
+            <span className="border border-teal/50 bg-teal/10 px-1.5 py-1 font-crt text-sm leading-none text-[#9bd493]">
+              Ekranın: {myPlayer.name}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {(hiddenChoices > 0 || hiddenWriters > 0) && (
+        <p className="mt-1.5 border-l-2 border-gold/60 pl-2 font-crt text-[12px] leading-snug text-paper/50">
+          Fog of War: {hiddenChoices} gizli çeyrek seçimi ve {hiddenWriters} gizli politika yazarı yıl sonuna kadar saklı. Yıl sonu gazetesinde
+          toplu olarak açıklanır.
+        </p>
+      )}
+
+      <div className="mt-2 grid gap-1.5 md:grid-cols-2">
+        {QUARTER_DECISION_DEFS.map((def) => {
+          const mine = Boolean(effectiveActorId) && canPlayerActForSeat(game, def.seatId, effectiveActorId);
+          const chosen = myDecisions[def.id];
+          const seat = SEAT_MAP[def.seatId];
+          return (
+            <div key={def.id} className={`border px-2 py-1.5 ${mine ? 'border-paper/25 bg-black/25' : 'border-paper/10 bg-black/15 opacity-75'}`}>
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                <span className="font-news text-sm font-bold uppercase leading-none text-paper/85">
+                  {def.title} <span className="font-crt text-[11px] normal-case text-paper/40">• {seat?.short ?? def.seatId}</span>
+                </span>
+                {chosen && <span className="border border-teal/40 bg-teal/15 px-1.5 py-0.5 font-crt text-[11px] leading-none text-[#9bd493]">Seçtiğin: {chosen.label}</span>}
+                {!mine && <span className="font-crt text-[11px] leading-none text-paper/35">Seçim gizli — yıl sonunda açıklanır</span>}
+              </div>
+              <div className="mt-1.5 flex flex-wrap gap-1">
+                {def.options.map((option) => (
+                  <button
+                    key={option.id}
+                    type="button"
+                    disabled={!mine || progress.resolved || Boolean(chosen)}
+                    onClick={() => onQuarterDecision?.(def.id, option.id, effectiveActorId)}
+                    className={`border px-1.5 py-0.5 font-crt text-[12px] leading-none disabled:cursor-not-allowed disabled:opacity-45 ${
+                      chosen?.optionId === option.id
+                        ? 'border-teal bg-teal/20 text-[#b9e7b1]'
+                        : 'border-paper/20 bg-black/25 text-paper/70 hover:bg-black/45'
+                    }`}
+                  >
+                    {option.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      <div className="mt-2 grid gap-2 border-t border-paper/10 pt-2 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+        <div>
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <span className="font-pixel text-[7px] uppercase tracking-wider text-paper/55">
+              Politika Yazımı • {myPlayer?.name ?? 'Oyuncu'} ({myPolicyCount}/{POLICY_TEXT_SLOTS})
+            </span>
+            <span className="font-crt text-[11px] leading-none text-paper/40">Deterministik kural motoru • AI hook opsiyonel</span>
+          </div>
+          <textarea
+            value={policyText}
+            onChange={(event) => setPolicyText(event.target.value)}
+            disabled={!canWrite}
+            maxLength={600}
+            rows={2}
+            placeholder={canWrite ? 'Bu çeyrek için politika metnini yaz (10–600 karakter)...' : progress.resolved ? 'Çeyrek çözümlendi.' : 'Bu çeyrek için 3 politika metni tamamlandı.'}
+            className="mt-1 w-full resize-y border border-paper/20 bg-black/30 px-2 py-1.5 text-[13px] leading-snug text-paper placeholder:text-paper/30 disabled:opacity-50"
+          />
+          <div className="mt-1 flex flex-wrap items-center justify-between gap-1.5">
+            <span className="font-crt text-[11px] leading-none text-paper/40">{policyText.trim().length}/600 karakter</span>
+            <button
+              type="button"
+              disabled={!canWrite || policyText.trim().length < 10}
+              onClick={submitPolicy}
+              className="btn-pixel !py-1.5 !text-[8px] disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              Politika Metnini Gönder
+            </button>
+          </div>
+          {myPolicyEntries.length > 0 && (
+            <div className="mt-1.5 grid gap-1">
+              {myPolicyEntries.map((entry) => (
+                <div key={entry.slot} className="border border-paper/10 bg-black/20 px-2 py-1 font-crt text-[12px] leading-tight text-paper/65">
+                  <strong className="text-gold">{entry.slot}.</strong> {entry.text.slice(0, 120)}
+                  {entry.text.length > 120 ? '…' : ''}
+                  <span className="block text-paper/35">{entry.engine === 'ai-hook' ? 'AI değerlendirmesi' : 'Kural tabanlı değerlendirme'} • {entry.note}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="flex flex-col justify-between gap-2 border-l-0 border-paper/10 md:border-l md:pl-2">
+          <div>
+            <div className="font-pixel text-[7px] uppercase tracking-wider text-paper/55">Çeyrek Durumu</div>
+            {progress.resolved && resolution ? (
+              <div className="mt-1.5 border border-teal/40 bg-teal/10 px-2 py-1.5 font-crt text-[12px] leading-snug text-paper/75">
+                <strong className="text-[#9bd493]">{resolution.quarter}. çeyrek çözümlendi.</strong> {resolution.decisionCount} karar +{' '}
+                {resolution.policyTextCount} politika metni uygulandı.
+                <span className="block text-paper/50">
+                  Baraj {resolution.baraj > 0 ? '+' : ''}
+                  {resolution.baraj} • Motor: {(resolution.engines || []).join(', ') || 'kural tabanlı'}
+                </span>
+                <span className="block text-paper/45">Seçimlerin kimliği yıl sonunda gazetede açıklanacak.</span>
+              </div>
+            ) : (
+              <p className="mt-1.5 font-crt text-[12px] leading-snug text-paper/50">
+                Her çeyrekte en az {progress.decisionTotal} karar ve her bakan/Cumhurbaşkanı için {POLICY_TEXT_SLOTS} politika metni gerekir.
+                {!progress.ready ? ' Tamamlanınca host çeyreği çözümleyebilir.' : ' Tüm adımlar tamam; çözümlenebilir.'}
+              </p>
+            )}
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {!progress.resolved ? (
+              <button
+                type="button"
+                disabled={!progress.ready || !isHost}
+                onClick={onResolveQuarter}
+                className="btn-pixel btn-gold !py-2 !text-[8px] disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                Çeyreği Çözümle
+              </button>
+            ) : progress.quarter < QUARTERS_PER_YEAR ? (
+              <button
+                type="button"
+                disabled={!isHost}
+                onClick={onAdvanceQuarter}
+                className="btn-pixel btn-primary !py-2 !text-[8px] disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                {progress.quarter + 1}. Çeyreğe Geç
+              </button>
+            ) : (
+              <span className="border border-paper/20 px-2 py-1 font-crt text-[12px] leading-none text-paper/50">Yılın son çeyreği tamamlandı.</span>
+            )}
+            {!isHost && <span className="self-center font-crt text-[11px] leading-none text-paper/40">Çözümleme/geçiş yetkisi hostta.</span>}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function ParliamentScene({
   game,
   localPlayerId = null,
@@ -366,8 +599,13 @@ export default function ParliamentScene({
   onVote,
   onVeto,
   onProceedInterview,
+  onQuarterDecision,
+  onPolicyText,
+  onResolveQuarter,
+  onAdvanceQuarter,
   onOpenAi,
   keyboardEnabled = true,
+  isHost = true,
 }) {
   const country = COUNTRY_MAP[game.countryId];
   const speaker = getSpeakerInfo(game);
@@ -393,24 +631,32 @@ export default function ParliamentScene({
   const activeDecision = game.phase === 'parliament_decision' && !presidentPending ? getActiveDecision(game) : null;
   const activeVoter = game.phase === 'parliament_vote' ? getActiveVoter(game) : null;
   const isMyVoteTurn = !localPlayerId || !activeVoter ? true : activeVoter.player?.id === localPlayerId;
+  const isPresidentActor = !localPlayerId || game.seats?.president === localPlayerId;
+  const isTreasuryActor = !localPlayerId || game.seats?.treasury === localPlayerId;
+  const canActDecision = !localPlayerId || activeDecision?.player?.id === localPlayerId;
   const activeSeatId = activePresidentDecision?.seatId ?? activeDecision?.seatId ?? activeVoter?.seatId ?? 'president';
 
   const triggerHotkey = (key) => {
     const index = LETTERS.indexOf(key.toUpperCase());
     if (index < 0) return;
     if (game.phase === 'parliament_directive') {
+      if (!isPresidentActor) return;
       const option = directiveOptions[index];
       if (option) onDirective(option.id);
     } else if (presidentPending) {
+      if (!isPresidentActor) return;
       const option = activePresidentDecision?.card?.options?.[index];
       if (option) onPresidentDecision(option.id);
     } else if (game.phase === 'parliament_decision') {
+      if (!canActDecision) return;
       const option = activeDecision?.card?.options?.[index];
       if (option) onDecision(option.id);
     } else if (game.phase === 'parliament_vote') {
+      if (!isMyVoteTurn) return;
       if (index === 0) onVote('confidence');
       if (index === 1) onVote('censure');
     } else if (game.phase === 'parliament_veto') {
+      if (!isPresidentActor) return;
       if (index === 0) onVeto(true);
       if (index === 1) onVeto(false);
     }
@@ -432,7 +678,7 @@ export default function ParliamentScene({
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [keyboardEnabled, game.phase, activeDecision, activePresidentDecision, activeVoter, directiveOptions, onDirective, onPresidentDecision, onDecision, onVote, onVeto]);
+  }, [keyboardEnabled, game.phase, activeDecision, activePresidentDecision, activeVoter, directiveOptions, onDirective, onPresidentDecision, onDecision, onVote, onVeto, isPresidentActor, canActDecision, isMyVoteTurn]);
 
   const tickerItems = useMemo(() => {
     const items = [];
@@ -491,6 +737,18 @@ export default function ParliamentScene({
           </div>
         )}
 
+        <MinisterMetricsPanel game={game} />
+
+        <QuarterPanel
+          game={game}
+          localPlayerId={localPlayerId}
+          onQuarterDecision={onQuarterDecision}
+          onPolicyText={onPolicyText}
+          onResolveQuarter={onResolveQuarter}
+          onAdvanceQuarter={onAdvanceQuarter}
+          isHost={isHost}
+        />
+
         <div className="grid flex-1 items-start gap-3 xl:grid-cols-[330px_minmax(0,1fr)]">
           <StagePanel game={game} speaker={speaker} activeSeatId={activeSeatId} activePlayerId={speaker.player?.id} />
 
@@ -519,6 +777,7 @@ export default function ParliamentScene({
                   const level = budgetDraft[seatId] ?? 'normal';
                   const policyDef = { treasury:{title:'Mali Duruş',options:[{id:'austerity',label:'Kemer Sıkma'},{id:'balanced',label:'Dengeli'},{id:'expansion',label:'Genişleme'}]}, trade:{title:'Ticaret Hattı',options:[{id:'protection',label:'Korumacı'},{id:'balanced',label:'Dengeli'},{id:'open',label:'Serbestleşme'}]}, interior:{title:'İç Güvenlik',options:[{id:'hardline',label:'Sert Güvenlik'},{id:'balanced',label:'Dengeli'},{id:'liberal',label:'Özgürlükçü'}]}, foreign:{title:'Dış Politika',options:[{id:'inward',label:'İçe Dönük'},{id:'balanced',label:'Dengeli'},{id:'outward',label:'Dışa Açık'}]}, education:{title:'Sosyal Politika',options:[{id:'saving',label:'Tasarruf'},{id:'balanced',label:'Dengeli'},{id:'invest',label:'Yatırım'}]} }[seatId];
                   const policyValue = policyDraft[seatId] ?? game.policySettings?.[seatId] ?? 'balanced';
+                  const canEditSeat = !localPlayerId || game.seats?.[seatId] === localPlayerId;
                   return (
                     <div key={seatId} className="border-2 border-ink bg-[#fbf5e6] p-2.5">
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -528,7 +787,7 @@ export default function ParliamentScene({
                         </div>
                         <div className="flex items-center gap-1.5">
                           {['cut','normal','boost'].map((lvl) => (
-                            <button key={lvl} type="button" onClick={() => setBudgetDraft((d) => ({ ...d, [seatId]: lvl }))} className={`border-2 px-2 py-1 font-pixel text-[7px] uppercase ${level===lvl ? 'border-ink bg-ink text-gold' : 'border-ink/25 bg-paper text-ink/70 hover:bg-white'}`}>
+                            <button key={lvl} type="button" disabled={!isTreasuryActor} onClick={() => setBudgetDraft((d) => ({ ...d, [seatId]: lvl }))} className={`border-2 px-2 py-1 font-pixel text-[7px] uppercase disabled:cursor-not-allowed disabled:opacity-45 ${level===lvl ? 'border-ink bg-ink text-gold' : 'border-ink/25 bg-paper text-ink/70 hover:bg-white'}`}>
                               {lvl==='cut'?'Kıs':lvl==='boost'?'Yüksek':'Normal'}
                             </button>
                           ))}
@@ -537,7 +796,7 @@ export default function ParliamentScene({
                       <div className="mt-2 flex flex-wrap items-center gap-2">
                         <span className="font-crt text-sm text-ink/55">Politika kademesi:</span>
                         {policyDef.options.map((opt) => (
-                          <button key={opt.id} type="button" onClick={() => { setPolicyDraft((d) => ({ ...d, [seatId]: opt.id })); onPolicy?.(seatId, opt.id); }} className={`border px-2 py-0.5 font-crt text-sm ${policyValue===opt.id ? 'border-teal bg-teal/10 text-teal' : 'border-ink/20 bg-white/60 text-ink/60 hover:bg-white'}`}>
+                          <button key={opt.id} type="button" disabled={!canEditSeat} onClick={() => { setPolicyDraft((d) => ({ ...d, [seatId]: opt.id })); onPolicy?.(seatId, opt.id); }} className={`border px-2 py-0.5 font-crt text-sm disabled:cursor-not-allowed disabled:opacity-45 ${policyValue===opt.id ? 'border-teal bg-teal/10 text-teal' : 'border-ink/20 bg-white/60 text-ink/60 hover:bg-white'}`}>
                             {opt.label}
                           </button>
                         ))}
@@ -550,9 +809,14 @@ export default function ParliamentScene({
 
               <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
                 <p className="text-xs leading-snug text-ink/60">Not: Bütçe kısıntısı ilgili bakanın bu yılki karar etkisini törpüler. Yüksek bütçe 1 yıl sonra küçük bütçe açığı faturası oluşturabilir.</p>
-                <button type="button" onClick={() => onBudget?.({ allocations: Object.fromEntries(Object.entries(budgetDraft).map(([k,v]) => [k, { level: v, condition: null, note: 'Hazine onayı' }])) })} className="btn-pixel btn-primary !py-3">
-                  Bütçeyi Onayla ve Direktife Geç
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  {localPlayerId && !isTreasuryActor && (
+                    <span className="font-crt text-sm leading-none text-brick">Bütçeyi yalnızca Hazine Bakanı onaylayabilir.</span>
+                  )}
+                  <button type="button" disabled={!isTreasuryActor} onClick={() => onBudget?.({ allocations: Object.fromEntries(Object.entries(budgetDraft).map(([k,v]) => [k, { level: v, condition: null, note: 'Hazine onayı' }])) })} className="btn-pixel btn-primary !py-3 disabled:cursor-not-allowed disabled:opacity-50">
+                    Bütçeyi Onayla ve Direktife Geç
+                  </button>
+                </div>
               </div>
             </section>
           )}
@@ -590,6 +854,7 @@ export default function ParliamentScene({
                     note={`Bu yıl “${TAG_LABELS[directive.alignTag] ?? directive.alignTag}” etiketli bakan kararları ekstra +${ALIGN_BONUS.capital} Sermaye ve +${ALIGN_BONUS.baraj} Baraj kazandırır.`}
                     actionLabel="Direktifi Yayımla"
                     hotkey={LETTERS[index]}
+                    disabled={!isPresidentActor}
                     onSelect={() => onDirective(directive.id)}
                   />
                 ))}
@@ -638,6 +903,7 @@ export default function ParliamentScene({
                       badge={game.directive ? `Etiket: ${option.tags.map((tag) => TAG_LABELS[tag] ?? tag).join(' / ')}` : null}
                       actionLabel="Bu Karar? Uygula"
                       hotkey={LETTERS[index]}
+                      disabled={!isPresidentActor}
                       onSelect={() => onPresidentDecision(option.id)}
                     />
                   );
@@ -699,6 +965,7 @@ export default function ParliamentScene({
                       badge={game.directive ? `Etiket: ${option.tags.map((tag) => TAG_LABELS[tag] ?? tag).join(' / ')}` : null}
                       actionLabel="Bu Kararı Uygula"
                       hotkey={LETTERS[index]}
+                      disabled={!canActDecision}
                       onSelect={() => onDecision(option.id)}
                     />
                   );
@@ -798,7 +1065,7 @@ export default function ParliamentScene({
                     <div className="mt-2.5 border-t-2 border-dashed border-ink/20 pt-2">
                       <EffectChips effects={VETO_COST.effects} baraj={VETO_COST.baraj} compact />
                     </div>
-                    <button type="button" onClick={() => onVeto(true)} className="btn-pixel btn-gold mt-auto w-full !py-2.5">
+                    <button type="button" disabled={!isPresidentActor} onClick={() => onVeto(true)} className="btn-pixel btn-gold mt-auto w-full !py-2.5 disabled:cursor-not-allowed disabled:opacity-50">
                       Vetoyu Kullan <span className="ml-0.5 inline-flex h-4 min-w-4 items-center justify-center border border-ink/50 px-1 font-pixel text-[7px]">A</span>
                     </button>
                     <div className="mt-2 text-center font-crt text-sm leading-none text-ink/50">Veto hakkı bu yıl için tükenir.</div>
@@ -816,7 +1083,7 @@ export default function ParliamentScene({
                     <div className="mt-2.5 border-t-2 border-dashed border-ink/20 pt-2">
                       <EffectChips effects={CENSURE_PENALTY.effects} baraj={CENSURE_PENALTY.baraj} compact />
                     </div>
-                    <button type="button" onClick={() => onVeto(false)} className="btn-pixel btn-primary mt-auto w-full !py-2.5">
+                    <button type="button" disabled={!isPresidentActor} onClick={() => onVeto(false)} className="btn-pixel btn-primary mt-auto w-full !py-2.5 disabled:cursor-not-allowed disabled:opacity-50">
                       Vetoyu Kullanma <span className="ml-0.5 inline-flex h-4 min-w-4 items-center justify-center border border-paper/50 px-1 font-pixel text-[7px]">B</span>
                     </button>
                     <div className="mt-2 text-center font-crt text-sm leading-none text-ink/50">Gensoru sonucu doğrudan uygulanır.</div>

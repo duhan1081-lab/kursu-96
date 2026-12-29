@@ -6,24 +6,39 @@ import {
   VETO_COST,
   advanceFromCapital,
   advanceFromNewspaper,
+  advanceQuarter,
   answerInterview,
   beginElection,
   buildElectionHeadline,
+  canPlayerActForSeat,
   castKingmakerVote,
   castVote,
   chooseDecision,
   chooseDirective,
   choosePresidentDecision,
+  computeDiligenceScore,
   computeEconomicDrift,
   computeVoterMandateDrift,
   ensureVoterGroups,
+  evaluateCoupRisk,
+  evaluatePolicyText,
+  getInterviewViewForPlayer,
+  getMinisterMetricRows,
+  getPlayer,
+  getPlayerVisibleState,
+  getQuarterProgress,
+  getQuarterView,
   normalizeGameState,
+  refreshMinisterMetrics,
   resolveBudget,
+  resolveCoupCountermove,
+  resolveQuarter,
   setPolicySetting,
   computePolicyYearEffects,
   createLobbyGame,
   updateLobbySlot,
   joinLobby,
+  startGameWithRandomPresident,
   startPresidentElection,
   castPresidentVote,
   assignCabinetSeat,
@@ -43,9 +58,18 @@ import {
   getWinner,
   isAligned,
   openBallot,
+  POLICY_TEXT_SLOTS,
   proceedToInterview,
   publishNewspaper,
+  QUARTER_DECISION_DEFS,
+  QUARTER_DECISION_COUNT,
+  QUARTERS_PER_YEAR,
   resolveVeto,
+  submitConfidentialAnswer,
+  submitPolicyText,
+  submitQuarterDecision,
+  triggerCoupAttempt,
+  updateMinisterMetrics,
 } from './engine';
 import { COUNTRIES, COUNTRY_MAP } from '../data/countries';
 import { INDICATORS, roundIndicator } from '../data/indicators';
@@ -1323,3 +1347,632 @@ describe('Online lobi faz geçişi ve host otoritesi', () => {
     expect(state.phase).toBe('president_vote');
     expect(state.presidentElection.round).toBe(2);
   });
+
+function reachParliamentResult(state) {
+  let next = chooseDirective(state, getDirectiveChoices(state.year)[0].id);
+  for (let step = 0; step < 6; step += 1) {
+    if (next.phase !== 'parliament_decision') break;
+    const active = getActiveDecision(next);
+    const option = active.card.options.find((item) => isAligned(item, next.directive)) ?? active.card.options[0];
+    next = chooseDecision(next, option.id);
+  }
+  while (next.phase === 'parliament_vote') {
+    next = castVote(next, 'confidence');
+  }
+  return next;
+}
+
+function satisfyQuarter(state, text = 'Enflasyon ve fiyat istikrarı için kapsamlı bir ekonomi programı uygulanacak.') {
+  let next = state;
+  for (const def of QUARTER_DECISION_DEFS) {
+    const actorId = next.seats[def.seatId];
+    next = submitQuarterDecision(next, actorId, def.id, def.options[0].id);
+  }
+  const writers = Object.values(next.seats).filter((id, index, arr) => arr.indexOf(id) === index);
+  for (const writerId of writers) {
+    for (let slot = 0; slot < POLICY_TEXT_SLOTS; slot += 1) {
+      next = submitPolicyText(next, writerId, `${text} (${slot + 1})`);
+    }
+  }
+  return next;
+}
+
+describe('Rastgele Cumhurbaşkanı başlangıcı', () => {
+  it('lobi tamamlanınca 2 turlu seçimi atlar, kura ile Cumhurbaşkanı seçer ve kabine fazına geçer', () => {
+    let state = createLobbyGame({ countryId: 'tr', playerCount: 4, hostName: 'A', hostAvatar: 'president' });
+    state = updateLobbySlot(state, 'slot2', { name: 'B', avatar: 'treasury' });
+    state = updateLobbySlot(state, 'slot3', { name: 'C', avatar: 'trade' });
+    state = updateLobbySlot(state, 'slot4', { name: 'D', avatar: 'foreign' });
+
+    const next = startGameWithRandomPresident(state, () => 0.6);
+    expect(next.phase).toBe('cabinet_assign');
+    expect(getScene(next.phase)).toBe('cabinet_assign');
+    expect(next.presidentElection).toMatchObject({
+      skipped: true,
+      randomStart: true,
+      resolved: true,
+      winnerId: 'p3',
+    });
+    expect(next.presidentElection.votes).toEqual({});
+    expect(next.seats.president).toBe('p3');
+    expect(getPlayer(next, 'p3').primarySeatId).toBe('president');
+    expect(next.cabinetDraft).toEqual({
+      assignments: { treasury: null, trade: null, interior: null, foreign: null, education: null },
+      confirmed: false,
+    });
+    const seatIds = next.players.flatMap((player) => player.seatIds);
+    expect([...seatIds].sort()).toEqual(SEATS.map((seat) => seat.id).sort());
+    expect(next.players).toHaveLength(4);
+  });
+
+  it('seçim aşamasından da başlatılabilir ve boş lobi isimlerini tamamlar', () => {
+    let state = createLobbyGame({ countryId: 'tr', playerCount: 3, hostName: 'Ev Sahibi', hostAvatar: 'president' });
+    state = startPresidentElection(state);
+    expect(state.phase).toBe('president_vote');
+    const next = startGameWithRandomPresident(state, () => 0);
+    expect(next.phase).toBe('cabinet_assign');
+    expect(next.presidentElection.winnerId).toBe('p1');
+    expect(next.presidentElection.skipped).toBe(true);
+    expect(next.lobby.slots.every((slot) => slot.name.trim().length > 0)).toBe(true);
+    expect(next.seats.president).toBe('p1');
+  });
+
+  it('lobi veya seçim dışındaki fazlarda reddedilir', () => {
+    const state = makeGame('de', 6);
+    expect(() => startGameWithRandomPresident(state)).toThrow(/sadece lobi veya seçim aşamasında/);
+  });
+});
+
+describe('Oyuncuya özel aksiyon yetkileri (actorId)', () => {
+  it('bütçe, politika, direktif, başkan kararı, bakan kararı, oy ve veto sadece ilgili oyuncuya açıktır', () => {
+    let state = makeGame('de', 6);
+    const presidentId = state.seats.president;
+    const treasuryId = state.seats.treasury;
+    const tradeId = state.seats.trade;
+
+    expect(canPlayerActForSeat(state, 'treasury', treasuryId)).toBe(true);
+    expect(canPlayerActForSeat(state, 'treasury', tradeId)).toBe(false);
+    expect(canPlayerActForSeat(state, 'treasury', null)).toBe(true);
+
+    expect(() => setPolicySetting(state, 'trade', 'open', treasuryId)).toThrow(/ilgili bakan/);
+    state = setPolicySetting(state, 'trade', 'open', tradeId);
+    expect(state.policySettings.trade).toBe('open');
+
+    expect(() => resolveBudget(state, { allocations: {} }, tradeId)).toThrow(/Hazine Bakanı/);
+    state = resolveBudget(state, { allocations: {} }, treasuryId);
+    expect(state.phase).toBe('parliament_directive');
+
+    const directiveId = getDirectiveChoices(state.year)[0].id;
+    expect(() => chooseDirective(state, directiveId, tradeId)).toThrow(/Cumhurbaşkanı/);
+    state = chooseDirective(state, directiveId, presidentId);
+    expect(state.phase).toBe('parliament_decision');
+
+    const presidentDecision = getPresidentDecision(state);
+    expect(presidentDecision).not.toBeNull();
+    expect(() => choosePresidentDecision(state, presidentDecision.card.options[0].id, tradeId)).toThrow(/Cumhurbaşkanı/);
+    state = choosePresidentDecision(state, presidentDecision.card.options[0].id, presidentId);
+    expect(state.presidentDecisionPending).toBe(false);
+
+    let ministrySteps = 0;
+    while (state.phase === 'parliament_decision' && ministrySteps < 6) {
+      const active = getActiveDecision(state);
+      const wrongActor = state.players.find((player) => player.id !== active.player.id).id;
+      expect(() => chooseDecision(state, active.card.options[0].id, wrongActor)).toThrow(/sadece sıradaki bakan/);
+      state = chooseDecision(state, active.card.options[0].id, active.player.id);
+      ministrySteps += 1;
+    }
+    expect(ministrySteps).toBe(5);
+    expect(state.phase).toBe('parliament_vote');
+
+    let voteCount = 0;
+    while (state.phase === 'parliament_vote' && voteCount < 10) {
+      const voter = getActiveVoter(state);
+      const wrongActor = state.players.find((player) => player.id !== voter.player.id).id;
+      expect(() => castVote(state, 'confidence', wrongActor)).toThrow(/Sadece kendi oyunuzu/);
+      state = castVote(state, voter.seatId === 'president' ? 'confidence' : 'censure', voter.player.id);
+      voteCount += 1;
+    }
+    expect(state.phase).toBe('parliament_veto');
+    expect(() => resolveVeto(state, true, state.seats.treasury)).toThrow(/Cumhurbaşkanı/);
+    state = resolveVeto(state, true, state.seats.president);
+    expect(state.phase).toBe('parliament_result');
+    expect(state.parliamentResult.outcome).toBe('veto');
+  });
+
+  it('kabine ataması ve onayı sadece Cumhurbaşkanına aittir', () => {
+    let lobby = createLobbyGame({ countryId: 'tr', playerCount: 4, hostName: 'A', hostAvatar: 'president' });
+    lobby = updateLobbySlot(lobby, 'slot2', { name: 'B', avatar: 'treasury' });
+    lobby = updateLobbySlot(lobby, 'slot3', { name: 'C', avatar: 'trade' });
+    lobby = updateLobbySlot(lobby, 'slot4', { name: 'D', avatar: 'foreign' });
+    let state = startGameWithRandomPresident(lobby, () => 0.6);
+    const presidentId = state.seats.president;
+    const nonPresidentId = state.players.find((player) => player.id !== presidentId).id;
+    const ministerId = nonPresidentId;
+
+    expect(() => assignCabinetSeat(state, 'treasury', nonPresidentId, nonPresidentId)).toThrow(/Cumhurbaşkanı/);
+    state = assignCabinetSeat(state, 'treasury', ministerId, presidentId);
+    expect(state.cabinetDraft.assignments.treasury).toBe(ministerId);
+    for (const seatId of ['trade', 'interior', 'foreign', 'education']) {
+      state = assignCabinetSeat(state, seatId, ministerId, presidentId);
+    }
+    expect(() => confirmCabinet(state, nonPresidentId)).toThrow(/Cumhurbaşkanı/);
+    state = confirmCabinet(state, presidentId);
+    expect(state.phase).toBe('parliament_budget');
+    expect(state.cabinetDraft.confirmed).toBe(true);
+    expect(state.seats.treasury).toBe(ministerId);
+    expect(getPlayer(state, presidentId).seatIds).toEqual(['president']);
+  });
+
+  it('röportaj cevabı sadece konuğa, kral yapıcı oyu sadece sıradaki oyuncuya açıktır', () => {
+    let state = reachParliamentResult(makeGame('de', 6));
+    expect(state.phase).toBe('parliament_result');
+    state = proceedToInterview(state);
+    const guestId = state.interview.guestPlayerId;
+    const wrongActor = state.players.find((player) => player.id !== guestId).id;
+    expect(() => answerInterview(state, 'loyalty', wrongActor)).toThrow(/sadece konuk/);
+    state = answerInterview(state, 'loyalty', guestId);
+    expect(state.interview.answers).toHaveLength(1);
+
+    const finalState = makeFinalState(3);
+    let cursor = advanceFromCapital(openBallot(beginElection(finalState)));
+    expect(cursor.phase).toBe('election_kingmaker');
+    const kingmaker = getActiveKingmaker(cursor);
+    const wrongVoter = cursor.players.find((player) => player.id !== kingmaker.id).id;
+    expect(() => castKingmakerVote(cursor, cursor.election.topTwo[0], wrongVoter)).toThrow(/Sadece sıradaki kral yapıcı/);
+    cursor = castKingmakerVote(cursor, cursor.election.topTwo[0], kingmaker.id);
+    expect(cursor.election.kingmakerVotes).toHaveLength(1);
+    expect(cursor.election.kingmakerVotes[0].playerId).toBe(kingmaker.id);
+  });
+});
+
+describe('Gizli röportaj ve anonim etki raporu', () => {
+  it('tüm bakanlar kendi yanıtını gizli verir; toplam etki yalnızca herkes bitince anonim raporla açıklanır', () => {
+    let state = reachParliamentResult(makeGame('de', 6));
+    state = proceedToInterview(state);
+    expect(state.interview.mode).toBe('confidential');
+    expect(state.interview.participants).toHaveLength(6);
+    const card = getInterviewForYear(state.year);
+    const [p1, p2] = state.players.map((player) => player.id);
+    const indicatorsAtStart = { ...state.indicators };
+
+    expect(() => submitConfidentialAnswer(state, 'yok-boyle-biri', 'loyalty')).toThrow(/Bu röportaja katılamazsın/);
+    expect(() => submitConfidentialAnswer(state, p1, 'gecersiz')).toThrow(/Geçersiz röportaj balonu/);
+
+    let cursor = submitConfidentialAnswer(state, p1, 'loyalty');
+    expect(cursor.interview.responses[p1]).toHaveLength(1);
+    expect(cursor.interview.complete).toBe(false);
+    expect(cursor.interview.anonymousReport).toBeNull();
+    // Etkiler tüm katılımcılar bitirmeden göstergelere uygulanmaz.
+    expect(cursor.indicators).toEqual(indicatorsAtStart);
+
+    const viewForP2 = getInterviewViewForPlayer(cursor, p2);
+    expect(viewForP2.myResponses).toEqual([]);
+    expect(viewForP2.myStep).toBe(0);
+    expect(viewForP2.totals).toBeNull();
+    expect(viewForP2.anonymousReport).toBeNull();
+    expect(viewForP2.participants.find((row) => row.playerId === p1)).toMatchObject({ answeredCount: 1, completed: false });
+
+    const maskedForP2 = getPlayerVisibleState(cursor, p2);
+    expect(maskedForP2.interview.responses[p1]).toBeUndefined();
+    expect(maskedForP2.interview.responses[p2]).toBeUndefined();
+    expect(maskedForP2.interview.totals).toEqual({ effects: {}, capital: 0, baraj: 0 });
+    const maskedProgressForP2 = getInterviewViewForPlayer(maskedForP2, p2);
+    expect(maskedProgressForP2.participants.find((row) => row.playerId === p1).answeredCount).toBe(1);
+
+    // p1'in kalan soruları ve diğer tüm oyuncuların 3 sorusu
+    const stepTypes = ['fakeOpposition', 'populist'];
+    for (const type of stepTypes) {
+      cursor = submitConfidentialAnswer(cursor, p1, type);
+    }
+    expect(getInterviewViewForPlayer(cursor, p1).myResponses).toHaveLength(card.steps.length);
+    expect(() => submitConfidentialAnswer(cursor, p1, 'loyalty')).toThrow(/zaten tamamladı/);
+    expect(getInterviewViewForPlayer(cursor, p1).canAnswer).toBe(false);
+
+    const others = state.players.map((player) => player.id).filter((id) => id !== p1);
+    for (const playerId of others) {
+      for (const type of ['loyalty', 'fakeOpposition', 'populist']) {
+        cursor = submitConfidentialAnswer(cursor, playerId, type);
+      }
+    }
+
+    expect(cursor.phase).toBe('interview_done');
+    expect(cursor.interview.complete).toBe(true);
+    const report = cursor.interview.anonymousReport;
+    expect(report).toMatchObject({
+      anonymous: true,
+      cardId: card.id,
+      answerCount: 6 * card.steps.length,
+      participantCount: 6,
+    });
+    expect(report.perQuestion).toHaveLength(card.steps.length);
+    for (const row of report.perQuestion) {
+      expect(row.answerCount).toBe(6);
+    }
+    expect(report.totalEffects).toEqual(cursor.interview.totals.effects);
+    expect(report.baraj).toBe(cursor.interview.totals.baraj);
+    const reportJson = JSON.stringify(report);
+    for (const player of state.players) {
+      expect(reportJson).not.toContain(player.name);
+    }
+
+    const completeViewP2 = getInterviewViewForPlayer(cursor, p2);
+    expect(completeViewP2.complete).toBe(true);
+    expect(completeViewP2.canAnswer).toBe(false);
+    expect(completeViewP2.totals).toEqual(cursor.interview.totals);
+    expect(completeViewP2.anonymousReport).toEqual(report);
+
+    // Bireysel cevaplar tamamlandıktan sonra da diğer oyunculara gösterilmez; yalnızca anonim toplam görünür.
+    const maskedCompleteP2 = getPlayerVisibleState(cursor, p2);
+    expect(maskedCompleteP2.interview.responses[p1]).toBeUndefined();
+    expect(maskedCompleteP2.interview.responses[p2]).toHaveLength(card.steps.length);
+    expect(maskedCompleteP2.interview.anonymousReport).toEqual(report);
+  });
+});
+
+describe('Fog of War: yıl sonuna kadar gizli seçimler', () => {
+  it('bütçe, yıllık kararlar, çeyrek kararları ve politika metinleri maskelenir; yıl sonu gazetesi toplu açıklar', () => {
+    let state = makeGame('de', 6);
+    const presidentId = state.seats.president;
+    const treasuryId = state.seats.treasury;
+    const tradeId = state.seats.trade;
+
+    const allocations = Object.fromEntries(
+      ['treasury', 'trade', 'interior', 'foreign', 'education'].map((seatId) => [
+        seatId,
+        { level: seatId === 'treasury' ? 'boost' : 'normal', condition: null, note: 'test' },
+      ]),
+    );
+    state = resolveBudget(state, { allocations }, treasuryId);
+    expect(state.fogOfWar.sealed).toBe(true);
+    expect(state.fogOfWar.entries).toHaveLength(5);
+    expect(state.fogOfWar.entries.every((entry) => entry.source === 'budget' && entry.playerId === treasuryId)).toBe(true);
+
+    const presidentBudgetView = getPlayerVisibleState(state, presidentId);
+    expect(presidentBudgetView.budget.allocations.treasury).toMatchObject({ level: 'normal', hidden: true });
+    expect(presidentBudgetView.fogOfWar.entries).toHaveLength(0);
+    expect(presidentBudgetView.fogOfWar.hiddenCount).toBe(5);
+    const treasuryBudgetView = getPlayerVisibleState(state, treasuryId);
+    expect(treasuryBudgetView.budget.allocations.treasury.level).toBe('boost');
+    expect(treasuryBudgetView.budget.allocations.treasury.hidden).toBeUndefined();
+    expect(treasuryBudgetView.fogOfWar.entries).toHaveLength(5);
+
+    state = chooseDirective(state, getDirectiveChoices(state.year)[0].id, presidentId);
+    const presidentDecision = getPresidentDecision(state);
+    const presidentOption = presidentDecision.card.options.find((option) => isAligned(option, state.directive)) ?? presidentDecision.card.options[0];
+    state = choosePresidentDecision(state, presidentOption.id, presidentId);
+    expect(state.decisions).toHaveLength(1);
+    expect(state.decisions[0].playerId).toBe(presidentId);
+
+    const treasuryView = getPlayerVisibleState(state, treasuryId);
+    expect(treasuryView.decisions[0]).toMatchObject({
+      hidden: true,
+      optionId: null,
+      optionLabel: 'Gizli — yıl sonunda açıklanacak',
+      effects: {},
+    });
+    expect(treasuryView.log.some((entry) => entry.hidden && entry.text.includes('gizli kararını imzaladı'))).toBe(true);
+    expect(getPlayerVisibleState(state, presidentId).decisions[0].optionId).toBe(presidentOption.id);
+
+    // Çeyrek kararı ve politika metni
+    state = submitQuarterDecision(state, treasuryId, 'q01_budget_line', 'invest');
+    state = submitPolicyText(state, treasuryId, 'Enflasyon ve fiyat istikrarı için kapsamlı para politikası uygulanacak.');
+    const tradeView = getPlayerVisibleState(state, tradeId);
+    expect(tradeView.quarterSession.decisions).toEqual({});
+    expect(tradeView.quarterSession.policyTexts).toEqual({});
+    expect(tradeView.quarterSession.hiddenChoiceCount).toBe(1);
+    expect(tradeView.quarterSession.hiddenPolicyWriterCount).toBe(1);
+    expect(tradeView.quarterSession.decisionCountTotal).toBe(1);
+    expect(tradeView.quarterSession.policyCountByPlayer[treasuryId]).toBe(1);
+    // Görünüm kesilmiş olsa bile ilerleme toplamları korunur (ensureQuarterSession özet alanları).
+    expect(getQuarterProgress(tradeView).decisionCount).toBe(1);
+    expect(getQuarterProgress(tradeView).policyCounts[treasuryId]).toBe(1);
+    expect(tradeView.quarterSession.hiddenChoiceCount).toBe(1);
+    const treasuryQuarterView = getPlayerVisibleState(state, treasuryId);
+    expect(treasuryQuarterView.quarterSession.decisions.q01_budget_line.optionId).toBe('invest');
+    expect(treasuryQuarterView.quarterSession.policyTexts[treasuryId]).toHaveLength(1);
+    expect(getQuarterView(treasuryQuarterView, treasuryId).myDecisions.q01_budget_line.optionId).toBe('invest');
+
+    // Yılı tamamla (kalan kararlar + güven oyu + röportaj + gazete)
+    let cursor = state;
+    for (let step = 0; step < 6 && cursor.phase === 'parliament_decision'; step += 1) {
+      const active = getActiveDecision(cursor);
+      const option = active.card.options.find((item) => isAligned(item, cursor.directive)) ?? active.card.options[0];
+      cursor = chooseDecision(cursor, option.id);
+    }
+    while (cursor.phase === 'parliament_vote') cursor = castVote(cursor, 'confidence');
+    cursor = proceedToInterview(cursor);
+    for (const type of ['loyalty', 'loyalty', 'loyalty']) cursor = answerInterview(cursor, type);
+    cursor = publishNewspaper(cursor);
+
+    expect(cursor.phase).toBe('newspaper');
+    expect(cursor.yearEndReveal).toMatchObject({ year: 1, revealed: true });
+    expect(cursor.yearEndReveal.choices.length).toBe(cursor.yearEndReveal.choiceCount);
+    expect(cursor.yearEndReveal.choiceCount).toBeGreaterThanOrEqual(13);
+    const sources = new Set(cursor.yearEndReveal.choices.map((choice) => choice.source));
+    expect(sources.has('budget')).toBe(true);
+    expect(sources.has('annual_decision')).toBe(true);
+    expect(sources.has('quarter_decision')).toBe(true);
+    expect(sources.has('policy_text')).toBe(true);
+    expect(cursor.yearEndReveal.choices.every((choice) => choice.sealed === false && choice.playerName)).toBe(true);
+    expect(cursor.fogOfWar.sealed).toBe(false);
+    expect(cursor.newspaper.yearEndReveal.choiceCount).toBe(cursor.yearEndReveal.choiceCount);
+    expect(cursor.newspaper.sealedChoices).toHaveLength(cursor.yearEndReveal.choiceCount);
+    expect(cursor.newspaper.ministerMetrics.treasury).toMatchObject({
+      loyalty: cursor.ministerMetrics.treasury.loyalty,
+      publicSupport: cursor.ministerMetrics.treasury.publicSupport,
+      diligence: cursor.ministerMetrics.treasury.diligence,
+    });
+
+    // Yıl sonunda diğer oyuncular da toplu kaydı ve seçimleri görebilir.
+    const revealedForTrade = getPlayerVisibleState(cursor, tradeId);
+    expect(revealedForTrade.decisions[0].hidden).toBeUndefined();
+    expect(revealedForTrade.decisions[0].optionId).toBe(presidentOption.id);
+    expect(revealedForTrade.budget.allocations.treasury.level).toBe('boost');
+    expect(revealedForTrade.yearEndReveal.choices).toHaveLength(cursor.yearEndReveal.choiceCount);
+
+    // Yeni yıl başlarken fog sıfırlanır.
+    const year2 = advanceFromNewspaper(cursor);
+    expect(year2.year).toBe(2);
+    expect(year2.fogOfWar).toMatchObject({ year: 2, sealed: true, entries: [] });
+    expect(year2.yearEndReveal).toBeNull();
+    expect(year2.quarterSession).toMatchObject({ year: 2, quarter: 1, decisions: {}, policyTexts: {} });
+  });
+});
+
+describe('Bakan metrikleri, çalışkanlık ve darbe/muhtıra riski', () => {
+  it('her bakan için sadakat, halk desteği ve çalışkanlık tutulur; güncelleme ve politika çalışkanlığı kalıcıdır', () => {
+    let state = makeGame('de', 6);
+    expect(Object.keys(state.ministerMetrics)).toEqual(['president', 'treasury', 'trade', 'interior', 'foreign', 'education']);
+    for (const seatId of Object.keys(state.ministerMetrics)) {
+      expect(state.ministerMetrics[seatId].loyalty).toBe(state.seatLoyalty[seatId]);
+      expect(state.ministerMetrics[seatId].publicSupport).toBeGreaterThanOrEqual(0);
+      expect(state.ministerMetrics[seatId].publicSupport).toBeLessThanOrEqual(100);
+      expect(state.ministerMetrics[seatId].diligence).toBeGreaterThanOrEqual(0);
+      expect(state.ministerMetrics[seatId].diligence).toBeLessThanOrEqual(100);
+    }
+    const rows = getMinisterMetricRows(state);
+    expect(rows).toHaveLength(6);
+    expect(rows.find((row) => row.seatId === 'treasury')).toMatchObject({
+      seatLabel: expect.any(String),
+      playerName: expect.any(String),
+    });
+
+    state = updateMinisterMetrics(state, 'treasury', { loyalty: 22, publicSupport: 70, diligence: 80 });
+    expect(state.ministerMetrics.treasury).toMatchObject({ loyalty: 22, publicSupport: 70, diligence: 80 });
+    expect(state.seatLoyalty.treasury).toBe(22);
+    const refreshed = refreshMinisterMetrics(state).treasury;
+    expect(refreshed.diligence).toBe(80);
+    expect(refreshed.loyalty).toBe(22);
+    expect(computeDiligenceScore(state, 'treasury')).toBeLessThan(80);
+  });
+
+  it('düşük sadakat + yüksek destek/çalışkanlık riski üretir; Cumhurbaşkanı uzlaşma karşı hamlesi yapar', () => {
+    let state = makeGame('de', 6);
+    expect(evaluateCoupRisk(state).some((row) => row.risk)).toBe(false);
+    expect(() => triggerCoupAttempt(state, 'treasury')).toThrow(/riski yok/);
+
+    state = updateMinisterMetrics(state, 'treasury', { loyalty: 20, publicSupport: 75, diligence: 80 });
+    const riskRow = evaluateCoupRisk(state).find((row) => row.seatId === 'treasury');
+    expect(riskRow.risk).toBe(true);
+    expect(riskRow.riskScore).toBeGreaterThan(40);
+
+    state = triggerCoupAttempt(state, 'treasury');
+    expect(state.phase).toBe('coup_crisis');
+    expect(getScene(state.phase)).toBe('coup');
+    expect(state.coup).toMatchObject({ active: true, seatId: 'treasury', returnPhase: 'parliament_budget' });
+    expect(state.coup.countermoves.map((move) => move.id)).toEqual(['reconcile', 'dismiss', 'counter_coup']);
+
+    const presidentId = state.seats.president;
+    expect(() => resolveCoupCountermove(state, { actorId: state.seats.trade, moveId: 'reconcile' })).toThrow(/Cumhurbaşkanı/);
+    const beforeCapital = getPlayer(state, presidentId).politicalCapital;
+    const beforeSupport = state.ministerMetrics.treasury.publicSupport;
+    const next = resolveCoupCountermove(state, { actorId: presidentId, moveId: 'reconcile' });
+    expect(next.phase).toBe('parliament_budget');
+    expect(next.coup.active).toBe(false);
+    expect(next.coup.outcome).toBe('countered');
+    expect(next.coupHistory).toHaveLength(1);
+    expect(next.coupHistory[0]).toMatchObject({ seatId: 'treasury', moveId: 'reconcile', outcome: 'countered' });
+    expect(next.ministerMetrics.treasury.loyalty).toBe(40);
+    expect(next.seatLoyalty.treasury).toBe(40);
+    expect(next.ministerMetrics.treasury.publicSupport).toBe(beforeSupport - 8);
+    expect(getPlayer(next, presidentId).politicalCapital).toBe(beforeCapital - 1);
+  });
+
+  it('görevden alma koltuğu devreder; sermayesiz karşı darbe başarısız olur ve baraj yara alır', () => {
+    let state = makeGame('de', 6);
+    const presidentId = state.seats.president;
+    const treasuryId = state.seats.treasury;
+    state = updateMinisterMetrics(state, 'treasury', { loyalty: 15, publicSupport: 80, diligence: 85 });
+    state = triggerCoupAttempt(state, 'treasury');
+    const dismissed = resolveCoupCountermove(state, { actorId: presidentId, moveId: 'dismiss' });
+    expect(dismissed.coup.outcome).toBe('countered');
+    expect(dismissed.phase).toBe('parliament_budget');
+    expect(dismissed.seats.treasury).not.toBe(treasuryId);
+    expect(getPlayer(dismissed, treasuryId).seatIds).not.toContain('treasury');
+    expect(getPlayer(dismissed, dismissed.seats.treasury).seatIds).toContain('treasury');
+    expect(dismissed.ministerMetrics.treasury.loyalty).toBe(55);
+
+    let poor = makeGame('de', 6);
+    poor.players.forEach((player) => {
+      player.politicalCapital = 0;
+    });
+    poor = updateMinisterMetrics(poor, 'trade', { loyalty: 10, publicSupport: 90, diligence: 90 });
+    poor = triggerCoupAttempt(poor, 'trade');
+    const beforePower = poor.powerThreshold;
+    const failed = resolveCoupCountermove(poor, { actorId: poor.seats.president, moveId: 'counter_coup' });
+    expect(failed.coup.outcome).toBe('succeeded');
+    expect(failed.coupHistory[0].outcome).toBe('succeeded');
+    expect(failed.powerThreshold).toBeLessThan(beforePower);
+    expect(failed.phase).toBe('parliament_budget');
+
+    let rich = makeGame('de', 6);
+    rich = updateMinisterMetrics(rich, 'foreign', { loyalty: 10, publicSupport: 80, diligence: 80 });
+    rich = triggerCoupAttempt(rich, 'foreign');
+    const beforeCapital = getPlayer(rich, rich.seats.president).politicalCapital;
+    const countered = resolveCoupCountermove(rich, { actorId: rich.seats.president, moveId: 'counter_coup' });
+    expect(countered.coup.outcome).toBe('countered');
+    expect(countered.phase).toBe('parliament_budget');
+    expect(getPlayer(countered, countered.seats.president).politicalCapital).toBe(beforeCapital - 2);
+    expect(countered.ministerMetrics.foreign.loyalty).toBe(20);
+  });
+});
+
+describe('Çeyrekte 10 karar + 3 politika metni', () => {
+  it('her çeyrek 10 karar ve her bakan/Cumhurbaşkanı için 3 politika metni ister', () => {
+    let state = makeGame('de', 6);
+    expect(QUARTER_DECISION_COUNT).toBe(10);
+    expect(QUARTER_DECISION_DEFS).toHaveLength(10);
+    expect(POLICY_TEXT_SLOTS).toBe(3);
+    const initial = getQuarterProgress(state);
+    expect(initial).toMatchObject({
+      year: 1,
+      quarter: 1,
+      decisionCount: 0,
+      decisionTotal: 10,
+      policyCount: 0,
+      policyTotalNeeded: 18,
+      ready: false,
+      resolved: false,
+    });
+    expect(() => resolveQuarter(state)).toThrow(/Çeyrek tamamlanmadı/);
+
+    expect(() => submitQuarterDecision(state, state.seats.trade, 'q01_budget_line', 'cut')).toThrow(/ilgili koltuğun/);
+    expect(() => submitQuarterDecision(state, state.seats.treasury, 'q01_budget_line', 'yok')).toThrow(/Geçersiz çeyrek karar seçeneği/);
+    state = submitQuarterDecision(state, state.seats.treasury, 'q01_budget_line', 'invest');
+    expect(() => submitQuarterDecision(state, state.seats.treasury, 'q01_budget_line', 'cut')).toThrow(/zaten verildi/);
+
+    // Eksik karar/politika ile çözümleme yapılamaz.
+    expect(() => resolveQuarter(state)).toThrow(/Çeyrek tamamlanmadı/);
+
+    const tradeId = state.seats.trade;
+    expect(() => submitPolicyText(state, tradeId, 'kısa')).toThrow(/en az 10 karakter/);
+    expect(() => submitPolicyText(state, tradeId, 'x'.repeat(601))).toThrow(/en fazla 600/);
+    state = submitPolicyText(state, tradeId, 'İhracatı artıracak yeni pazar stratejisi izleyeceğiz.');
+    expect(state.quarterSession.policyTexts[tradeId]).toHaveLength(1);
+  });
+
+  it('tamamlanan çeyrek çözümlenir; politika çalışkanlık primi refresh sonrası korunur ve risk varsa darbe tetiklenir', () => {
+    let state = makeGame('de', 6);
+    state = satisfyQuarter(state);
+    const progress = getQuarterProgress(state);
+    expect(progress.ready).toBe(true);
+    expect(progress.allDecisionsDone).toBe(true);
+    expect(progress.allPoliciesDone).toBe(true);
+    expect(progress.decisionCount).toBe(10);
+    expect(progress.policyCount).toBe(18);
+    expect(() => advanceQuarter(state)).toThrow(/Önce mevcut çeyreği çözümle/);
+
+    const treasuryId = state.seats.treasury;
+    const tradeId = state.seats.trade;
+    expect(() => submitPolicyText(state, tradeId, 'Dördüncü politika metni yazılamaz artık tamam')).toThrow(/en fazla 3/);
+
+    // Güvenlik: risk yokken normal çözümleme
+    const safeResolved = resolveQuarter(state);
+    expect(safeResolved.quarterSession.resolved).toBe(true);
+    expect(safeResolved.quarterSession.lastResolution).toMatchObject({
+      year: 1,
+      quarter: 1,
+      decisionCount: 10,
+      policyTextCount: 18,
+      engines: ['rule-based'],
+    });
+    expect(safeResolved.phase).toBe('parliament_budget');
+    // Politika metinlerinin çalışkanlık etkisi refreshMinisterMetrics tarafından ezilmez.
+    expect(safeResolved.ministerMetrics.trade.diligenceBoost).toBeGreaterThan(0);
+    expect(safeResolved.ministerMetrics.trade.diligence).toBeGreaterThan(computeDiligenceScore(safeResolved, 'trade'));
+    expect(safeResolved.ministerMetrics.president.diligenceBoost).toBeGreaterThan(0);
+
+    // Riskli bakan varsa çeyrek çözümü darbe/muhtıra krizine girer.
+    const riskyState = updateMinisterMetrics(state, 'treasury', { loyalty: 12, publicSupport: 85, diligence: 80 });
+    const coupResolved = resolveQuarter(riskyState);
+    expect(coupResolved.phase).toBe('coup_crisis');
+    expect(coupResolved.coup).toMatchObject({ active: true, seatId: 'treasury', returnPhase: 'parliament_budget' });
+    expect(coupResolved.coupHistory).toEqual([]);
+    const viewForTrade = getQuarterView(coupResolved, tradeId);
+    expect(viewForTrade.myDecisions.q03_exports).toBeDefined();
+    expect(viewForTrade.myDecisions.q01_budget_line).toBeUndefined();
+    expect(coupResolved.seats.treasury).toBe(treasuryId);
+  });
+
+  it('çeyrek oturumu 4 çeyrek boyunca ilerler, her çeyrekte sıfırlanır ve son çeyrekten sonra geçiş yoktur', () => {
+    let state = makeGame('de', 6);
+    for (let quarter = 1; quarter <= QUARTERS_PER_YEAR; quarter += 1) {
+      expect(state.quarterSession.quarter).toBe(quarter);
+      expect(getQuarterProgress(state).decisionCount).toBe(0);
+      state = resolveQuarter(satisfyQuarter(state));
+      expect(state.quarterSession.resolved).toBe(true);
+      expect(state.quarterSession.lastResolution.quarter).toBe(quarter);
+      if (quarter < QUARTERS_PER_YEAR) {
+        state = advanceQuarter(state);
+        expect(state.quarterSession).toMatchObject({ quarter: quarter + 1, decisions: {}, policyTexts: {}, resolved: false });
+        expect(state.quarterSession.resolvedQuarters).toHaveLength(quarter);
+      }
+    }
+    expect(() => advanceQuarter(state)).toThrow(/Yılın son çeyreği tamamlandı/);
+  });
+});
+
+describe('Politika metni değerlendirme motoru (kural tabanlı + opsiyonel AI hook)', () => {
+  it('kural tabanlı motor anahtar kelimelere göre deterministik etki üretir', () => {
+    const relevant = evaluatePolicyText('Enflasyon ve fiyat istikrarı için kapsamlı bir program uygulayacağız.', 'treasury');
+    expect(relevant.engine).toBe('rule-based');
+    expect(relevant.effects.inflation).toBeLessThan(0);
+    expect(relevant.baraj).toBeGreaterThan(0);
+    expect(relevant.diligenceDelta).toBeGreaterThan(0);
+
+    const generic = evaluatePolicyText('Bu çeyrek için genel bir açıklama yapıyorum.', 'treasury');
+    expect(generic.engine).toBe('rule-based');
+    expect(generic.note).toMatch(/sınırlı etki/);
+    expect(generic.baraj).toBe(0);
+    expect(() => evaluatePolicyText('kısa', 'treasury')).toThrow(/en az 10/);
+  });
+
+  it('AI hook sonucu güvenli sınırlarla kullanılır; geçersiz sonuçta kural motoruna düşer', () => {
+    const ai = evaluatePolicyText('İhracatı artıracak yeni pazar stratejisi izleyeceğiz.', 'trade', ({ text, seatId }) => {
+      expect(text.length).toBeGreaterThan(10);
+      expect(seatId).toBe('trade');
+      return {
+        effects: { trade: 99, gdp: -99, unknownMetric: 5 },
+        baraj: 12,
+        capital: 9,
+        diligenceDelta: 50,
+        publicSupportDelta: -50,
+        note: 'Özel AI notu',
+      };
+    });
+    expect(ai.engine).toBe('ai-hook');
+    expect(ai.effects).toEqual({ trade: 3, gdp: -3 });
+    expect(ai.baraj).toBe(3);
+    expect(ai.capital).toBe(3);
+    expect(ai.diligenceDelta).toBe(10);
+    expect(ai.publicSupportDelta).toBe(-10);
+    expect(ai.note).toBe('Özel AI notu');
+
+    const fallback = evaluatePolicyText('İhracatı artıracak yeni pazar stratejisi izleyeceğiz.', 'trade', () => ({ nope: true }));
+    expect(fallback.engine).toBe('rule-based');
+    expect(() => evaluatePolicyText('İhracatı artıracak yeni pazar stratejisi izleyeceğiz.', 'trade', 'fonksiyon-degil')).toThrow(/fonksiyon/);
+    expect(() => evaluatePolicyText('İhracatı artıracak yeni pazar stratejisi izleyeceğiz.', 'trade', () => {
+      throw new Error('boom');
+    })).toThrow(/AI hook hatası/);
+  });
+
+  it('submitPolicyText hook sonucunu saklar; resolveQuarter opsiyonel hook ile yeniden değerlendirir', () => {
+    const state = makeGame('de', 6);
+    const tradeId = state.seats.trade;
+    const hook = () => ({ effects: { trade: 1 }, baraj: 1, note: 'hook' });
+    let next = submitPolicyText(state, tradeId, 'İhracatı artıracak yeni pazar stratejisi izleyeceğiz.', { aiHook: hook });
+    expect(next.quarterSession.policyTexts[tradeId][0]).toMatchObject({
+      engine: 'ai-hook',
+      effects: { trade: 1 },
+      baraj: 1,
+      note: 'hook',
+    });
+
+    const complete = satisfyQuarter(makeGame('de', 6));
+    const resolved = resolveQuarter(complete, {
+      aiHook: ({ seatId }) => ({ effects: { support: 0.2 }, baraj: 1, note: `AI ${seatId}` }),
+    });
+    expect(resolved.quarterSession.lastResolution.engines).toEqual(['ai-hook']);
+    expect(resolved.quarterSession.lastResolution.policyTextCount).toBe(18);
+  });
+});

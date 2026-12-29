@@ -143,6 +143,7 @@ export default function LobbyScene({ game, room, localPlayerId = null, onUpdateS
 
   if (phase === 'cabinet_assign') {
     const president = game.players.find((p) => p.seatIds?.includes('president')) || game.players[0];
+    const isPresidentActor = !roomMode || myPlayerId === president.id;
     const assignments = game.cabinetDraft?.assignments || {};
     const countsByPlayer = {};
     game.players.forEach((p) => { countsByPlayer[p.id] = 0; });
@@ -158,7 +159,7 @@ export default function LobbyScene({ game, room, localPlayerId = null, onUpdateS
                 <h2 className="mt-1 font-serif text-3xl font-black leading-none">Bakanlıkları dağıt</h2>
                 <p className="mt-2 text-sm text-ink/70">Cumhurbaşkanı bakanlıkları özgürce dağıtır. Aynı oyuncuya birden fazla bakanlık verilebilir (uyarı gösterilir, engellenmez).</p>
               </div>
-              <button type="button" onClick={() => onConfirmCabinet?.()} className="btn-pixel btn-primary !py-3"><Check size={14} /> Kabineyi Onayla</button>
+              <button type="button" disabled={!isPresidentActor} onClick={() => onConfirmCabinet?.()} className="btn-pixel btn-primary !py-3 disabled:cursor-not-allowed disabled:opacity-50"><Check size={14} /> {isPresidentActor ? 'Kabineyi Onayla' : 'Sadece Cumhurbaşkanı Onaylayabilir'}</button>
             </div>
 
             <div className="mt-4 grid gap-4 lg:grid-cols-[1fr_320px]">
@@ -177,7 +178,7 @@ export default function LobbyScene({ game, room, localPlayerId = null, onUpdateS
                             <div className="font-news text-xl font-bold uppercase leading-none text-ink">{assigned?.name || 'Atanmadı'}</div>
                           </div>
                         </div>
-                        <select value={assignedId} onChange={(e) => onAssignCabinet?.(seatId, e.target.value)} className="border-2 border-ink/25 bg-paper px-2 py-2 text-sm font-semibold text-ink min-w-[180px]">
+                        <select value={assignedId} disabled={!isPresidentActor} onChange={(e) => onAssignCabinet?.(seatId, e.target.value)} className="border-2 border-ink/25 bg-paper px-2 py-2 text-sm font-semibold text-ink min-w-[180px] disabled:opacity-50">
                           <option value="">Oyuncu seç...</option>
                           {game.players.map((p) => <option key={p.id} value={p.id}>{p.name} {p.id === president.id ? '(Cumhurbaşkanı)' : ''}</option>)}
                         </select>
@@ -223,7 +224,7 @@ export default function LobbyScene({ game, room, localPlayerId = null, onUpdateS
             <div>
               <div className="kicker">Lobi • Oda & Oyuncular</div>
               <h2 className="mt-1 font-serif text-3xl font-black leading-none">Kabine toplanıyor</h2>
-              <p className="mt-2 text-sm text-ink/70">Oyuncular isim + piksel karakter seçer. Boş slotlar silüet olarak görünür. Herkes hazır olunca Cumhurbaşkanı seçimine geçilir.</p>
+              <p className="mt-2 text-sm text-ink/70">Oyuncular isim + piksel karakter seçer. Boş slotlar silüet olarak görünür. Oyun başlayınca kura ile Cumhurbaşkanı belirlenir ve doğrudan kabine atamasına geçilir.</p>
             </div>
             <div className="flex items-center gap-2 flex-wrap justify-end">
               {room?.code && <div className="border-2 border-ink bg-ink px-3 py-2 font-pixel text-[9px] uppercase text-gold">ODA {room.code}</div>}
@@ -262,11 +263,11 @@ export default function LobbyScene({ game, room, localPlayerId = null, onUpdateS
           )}
 
           <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t-2 border-dashed border-ink/25 pt-3">
-            <p className="text-xs text-ink/60">Host beklemeyi atlayabilir; boş slotlar varsayılan adla başlar. Faz geçişlerinde "okudum/anladım" kilidi yok.</p>
+            <p className="text-xs text-ink/60">Host oyunu başlatınca boş slotlar varsayılan adla doldurulur, 2 turlu seçim atlanır ve kura ile Cumhurbaşkanı seçilir.</p>
             <div className="flex gap-2">
               {isHost && <button type="button" onClick={() => onSkip?.()} className="btn-pixel !px-3 !py-2 !text-[8px] !bg-white !text-ink">Atla</button>}
               <button type="button" disabled={!isHost} onClick={() => onStartElection?.()} className="btn-pixel btn-primary !py-3 disabled:cursor-not-allowed disabled:opacity-50" title={isHost ? 'Oyunu başlat' : 'Sadece host oyunu başlatabilir'}>
-                {isHost ? <Crown size={14} /> : <Lock size={14} />} {isHost ? 'Oyunu Başlat (Cumhurbaşkanı Seçimi)' : 'Sadece Host Başlatabilir'}
+                {isHost ? <Crown size={14} /> : <Lock size={14} />} {isHost ? 'Oyunu Başlat (Kura ile Cumhurbaşkanı)' : 'Sadece Host Başlatabilir'}
               </button>
             </div>
           </div>

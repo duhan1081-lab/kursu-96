@@ -3,26 +3,33 @@ import { AlertTriangle, Home, X } from 'lucide-react';
 import {
   advanceFromCapital,
   advanceFromNewspaper,
+  advanceQuarter,
   answerInterview,
+  canHostStartGame,
   castKingmakerVote,
+  castPresidentVote,
   castVote,
   chooseDecision,
   chooseDirective,
   choosePresidentDecision,
+  assignCabinetSeat,
+  confirmCabinet,
+  getPlayerVisibleState,
   getScene,
+  joinLobby,
   openBallot,
   proceedToInterview,
   publishNewspaper,
   resolveBudget,
+  resolveCoupCountermove,
+  resolveQuarter,
   resolveVeto,
   setPolicySetting,
+  startGameWithRandomPresident,
+  submitConfidentialAnswer,
+  submitPolicyText,
+  submitQuarterDecision,
   updateLobbySlot,
-  joinLobby,
-  startPresidentElection,
-  castPresidentVote,
-  assignCabinetSeat,
-  confirmCabinet,
-  canHostStartGame,
 } from './game/engine';
 import useGameSession from './hooks/useGameSession';
 import SetupScreen from './components/setup/SetupScreen';
@@ -33,6 +40,7 @@ import InterviewScene from './components/interview/InterviewScene';
 import NewspaperScene from './components/newspaper/NewspaperScene';
 import ElectionNight from './components/election/ElectionNight';
 import CollapseScene from './components/collapse/CollapseScene';
+import CoupScene from './components/coup/CoupScene';
 import AiAdvisorModal from './components/ui/AiAdvisorModal';
 import GameHud from './components/ui/GameHud';
 import HelpModal from './components/ui/HelpModal';
@@ -175,9 +183,22 @@ export default function App() {
     setAiOpen(true);
   }, []);
 
-  const handleBudget = useCallback((payload) => apply((state) => resolveBudget(state, payload)), [apply]);
-  const handlePolicy = useCallback((seatId, optionId) => apply((state) => setPolicySetting(state, seatId, optionId)), [apply]);
-  const handleDirective = useCallback((directiveId) => apply((state) => chooseDirective(state, directiveId)), [apply]);
+  const online = Boolean(room?.code);
+  const actorId = online ? (room?.playerId ?? null) : null;
+  const displayGame = game && online && actorId ? getPlayerVisibleState(game, actorId) : game;
+
+  const handleBudget = useCallback((payload) => apply((state) => {
+    if (online && !actorId) return state;
+    return resolveBudget(state, payload, actorId);
+  }), [apply, online, actorId]);
+  const handlePolicy = useCallback((seatId, optionId) => apply((state) => {
+    if (online && !actorId) return state;
+    return setPolicySetting(state, seatId, optionId, actorId);
+  }), [apply, online, actorId]);
+  const handleDirective = useCallback((directiveId) => apply((state) => {
+    if (online && !actorId) return state;
+    return chooseDirective(state, directiveId, actorId);
+  }), [apply, online, actorId]);
   const handleUpdateLobbySlot = useCallback((slotId, patch) => apply((state) => {
     if (room?.code && room.role !== 'host') return state; // only host edits slots in online rooms
     return updateLobbySlot(state, slotId, patch);
@@ -191,32 +212,81 @@ export default function App() {
   }, [apply, room?.code, room?.role, requestJoinLobby]);
   const handleStartElection = useCallback(() => apply((state) => {
     if (!canHostStartGame(room)) return state; // only host can start/open the game
-    return startPresidentElection(state);
+    if (state.phase === 'lobby' || state.phase === 'president_vote') return startGameWithRandomPresident(state);
+    return state;
   }), [apply, room]);
   const handleCastPresidentVote = useCallback((voterId, candidateId) => apply((state) => {
     if (room?.code && voterId !== room?.playerId) return state; // online: only own vote (incl. host)
     return castPresidentVote(state, voterId, candidateId);
   }), [apply, room?.code, room?.playerId]);
-  const handleAssignCabinet = useCallback((seatId, playerId) => apply((state) => assignCabinetSeat(state, seatId, playerId)), [apply]);
-  const handleConfirmCabinet = useCallback(() => apply((state) => confirmCabinet(state)), [apply]);
+  const handleAssignCabinet = useCallback((seatId, playerId) => apply((state) => {
+    if (online && !actorId) return state;
+    return assignCabinetSeat(state, seatId, playerId, actorId);
+  }), [apply, online, actorId]);
+  const handleConfirmCabinet = useCallback(() => apply((state) => {
+    if (online && !actorId) return state;
+    return confirmCabinet(state, actorId);
+  }), [apply, online, actorId]);
   const handleSkipLobby = useCallback(() => apply((state) => {
     if (!canHostStartGame(room)) return state;
-    if (state.phase === 'lobby') return startPresidentElection(state);
-    if (state.phase === 'president_vote') return state; // no-op
-    if (state.phase === 'cabinet_assign') return state;
+    if (state.phase === 'lobby' || state.phase === 'president_vote') return startGameWithRandomPresident(state);
     return state;
-  }), [apply]);
-  const handlePresidentDecision = useCallback((optionId) => apply((state) => choosePresidentDecision(state, optionId)), [apply]);
-  const handleDecision = useCallback((optionId) => apply((state) => chooseDecision(state, optionId)), [apply]);
-  const handleVote = useCallback((ballot) => apply((state) => castVote(state, ballot)), [apply]);
-  const handleVeto = useCallback((useVeto) => apply((state) => resolveVeto(state, useVeto)), [apply]);
+  }), [apply, room]);
+  const handlePresidentDecision = useCallback((optionId) => apply((state) => {
+    if (online && !actorId) return state;
+    return choosePresidentDecision(state, optionId, actorId);
+  }), [apply, online, actorId]);
+  const handleDecision = useCallback((optionId) => apply((state) => {
+    if (online && !actorId) return state;
+    return chooseDecision(state, optionId, actorId);
+  }), [apply, online, actorId]);
+  const handleVote = useCallback((ballot) => apply((state) => {
+    if (online && !actorId) return state;
+    return castVote(state, ballot, actorId);
+  }), [apply, online, actorId]);
+  const handleVeto = useCallback((useVeto) => apply((state) => {
+    if (online && !actorId) return state;
+    return resolveVeto(state, useVeto, actorId);
+  }), [apply, online, actorId]);
   const handleProceedToInterview = useCallback(() => apply((state) => proceedToInterview(state)), [apply]);
-  const handleAnswer = useCallback((type) => apply((state) => answerInterview(state, type)), [apply]);
+  const handleAnswer = useCallback((type) => apply((state) => {
+    if (online) {
+      if (!actorId) return state;
+      if (state.interview?.mode === 'confidential') return submitConfidentialAnswer(state, actorId, type);
+      return answerInterview(state, type, actorId);
+    }
+    return answerInterview(state, type);
+  }), [apply, online, actorId]);
   const handlePublish = useCallback(() => apply((state) => publishNewspaper(state)), [apply]);
   const handleNewspaperAdvance = useCallback(() => apply((state) => advanceFromNewspaper(state)), [apply]);
   const handleOpenBallot = useCallback(() => apply((state) => openBallot(state)), [apply]);
   const handleCapitalContinue = useCallback(() => apply((state) => advanceFromCapital(state)), [apply]);
-  const handleKingmakerVote = useCallback((finalistId) => apply((state) => castKingmakerVote(state, finalistId)), [apply]);
+  const handleKingmakerVote = useCallback((finalistId) => apply((state) => {
+    if (online && !actorId) return state;
+    return castKingmakerVote(state, finalistId, actorId);
+  }), [apply, online, actorId]);
+  const handleCoupCountermove = useCallback((moveId) => apply((state) => {
+    if (online && !actorId) return state;
+    return resolveCoupCountermove(state, { actorId, moveId });
+  }), [apply, online, actorId]);
+  const handleQuarterDecision = useCallback((stepId, optionId, localActorId = null) => apply((state) => {
+    const resolvedActor = online ? actorId : localActorId;
+    if (!resolvedActor) return state;
+    return submitQuarterDecision(state, resolvedActor, stepId, optionId);
+  }), [apply, online, actorId]);
+  const handlePolicyText = useCallback((text, localActorId = null) => apply((state) => {
+    const resolvedActor = online ? actorId : localActorId;
+    if (!resolvedActor) return state;
+    return submitPolicyText(state, resolvedActor, text);
+  }), [apply, online, actorId]);
+  const handleResolveQuarter = useCallback(() => apply((state) => {
+    if (room?.code && room.role !== 'host') return state;
+    return resolveQuarter(state);
+  }), [apply, room?.code, room?.role]);
+  const handleAdvanceQuarter = useCallback(() => apply((state) => {
+    if (room?.code && room.role !== 'host') return state;
+    return advanceQuarter(state);
+  }), [apply, room?.code, room?.role]);
 
   let content;
   let scene = 'setup';
@@ -233,14 +303,15 @@ export default function App() {
       (scene === 'interview' && !game.interview) ||
       (scene === 'newspaper' && !game.newspaper) ||
       (scene === 'election' && !game.election) ||
-      (scene === 'collapse' && !game.collapse);
+      (scene === 'collapse' && !game.collapse) ||
+      (scene === 'coup' && !game.coup);
 
     if (missingData) {
       content = <FallbackScene onQuit={handleQuitToSetup} />;
     } else if (scene === 'lobby' || scene === 'president_election' || scene === 'cabinet_assign') {
       content = (
         <LobbyScene
-          game={game}
+          game={displayGame}
           room={room}
           localPlayerId={room?.playerId ?? null}
           onUpdateSlot={handleUpdateLobbySlot}
@@ -255,8 +326,8 @@ export default function App() {
     } else if (scene === 'parliament') {
       content = (
         <ParliamentScene
-          game={game}
-          localPlayerId={room?.code ? (room.playerId ?? null) : null}
+          game={displayGame}
+          localPlayerId={online ? actorId : null}
           onBudget={handleBudget}
           onPolicy={handlePolicy}
           onDirective={handleDirective}
@@ -265,18 +336,39 @@ export default function App() {
           onVote={handleVote}
           onVeto={handleVeto}
           onProceedInterview={handleProceedToInterview}
+          onQuarterDecision={handleQuarterDecision}
+          onPolicyText={handlePolicyText}
+          onResolveQuarter={handleResolveQuarter}
+          onAdvanceQuarter={handleAdvanceQuarter}
           onOpenAi={openAi}
           keyboardEnabled={keyboardEnabled}
+          isHost={!online || room?.role === 'host'}
         />
       );
     } else if (scene === 'interview') {
-      content = <InterviewScene game={game} onAnswer={handleAnswer} onPublish={handlePublish} keyboardEnabled={keyboardEnabled} />;
+      content = (
+        <InterviewScene
+          game={displayGame}
+          localPlayerId={online ? actorId : null}
+          onAnswer={handleAnswer}
+          onPublish={handlePublish}
+          keyboardEnabled={keyboardEnabled}
+        />
+      );
     } else if (scene === 'newspaper') {
-      content = <NewspaperScene game={game} onAdvance={handleNewspaperAdvance} />;
+      content = <NewspaperScene game={displayGame} onAdvance={handleNewspaperAdvance} />;
+    } else if (scene === 'coup') {
+      content = (
+        <CoupScene
+          game={displayGame}
+          localPlayerId={online ? actorId : null}
+          onCountermove={handleCoupCountermove}
+        />
+      );
     } else if (scene === 'election') {
       content = (
         <ElectionNight
-          game={game}
+          game={displayGame}
           onOpenBallot={handleOpenBallot}
           onCapitalContinue={handleCapitalContinue}
           onKingmakerVote={handleKingmakerVote}
@@ -285,7 +377,7 @@ export default function App() {
         />
       );
     } else if (scene === 'collapse') {
-      content = <CollapseScene game={game} onRestart={handleRestartSameSetup} onQuit={handleQuitToSetup} />;
+      content = <CollapseScene game={displayGame} onRestart={handleRestartSameSetup} onQuit={handleQuitToSetup} />;
     } else {
       content = <FallbackScene onQuit={handleQuitToSetup} />;
     }

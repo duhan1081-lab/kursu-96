@@ -3,8 +3,8 @@ import { ArrowRight, Radio, Sparkles, Tv } from 'lucide-react';
 import { COUNTRY_MAP } from '../../data/countries';
 import { SEAT_MAP } from '../../data/seats';
 import { BUBBLE_ORDER, BUBBLE_TYPES, getInterviewForYear } from '../../data/interviewCards';
-import { formatIndicatorValue } from '../../data/indicators';
-import { getPlayer } from '../../game/engine';
+import { INDICATORS, formatIndicatorValue } from '../../data/indicators';
+import { getInterviewViewForPlayer, getPlayer } from '../../game/engine';
 import EffectChips from '../ui/EffectChips';
 import PixelAvatar from '../ui/PixelAvatar';
 import Ticker from '../ui/Ticker';
@@ -13,26 +13,70 @@ import StudioBackdrop from './StudioBackdrop';
 
 const LETTERS = ['A', 'B', 'C'];
 
-export default function InterviewScene({ game, onAnswer, onPublish, keyboardEnabled = true }) {
+function formatInlineEffects(effects, baraj = 0) {
+  const parts = Object.entries(effects ?? {})
+    .filter(([, value]) => Math.abs(value) > 0.001)
+    .map(([key, value]) => {
+      const meta = INDICATORS.find((item) => item.key === key);
+      return `${meta?.short ?? key} ${value > 0 ? '+' : ''}${value}`;
+    });
+  if (baraj) parts.push(`Baraj ${baraj > 0 ? '+' : ''}${baraj}`);
+  return parts.join(', ');
+}
+
+export default function InterviewScene({ game, localPlayerId = null, onAnswer, onPublish, keyboardEnabled = true }) {
   const card = getInterviewForYear(game.year);
   const interview = game.interview;
-  const guest = getPlayer(game, interview.guestPlayerId);
-  const guestSeat = SEAT_MAP[card.preferredSeat];
+  const confidential = Boolean(localPlayerId && interview.mode === 'confidential' && Array.isArray(interview.participants));
+  const view = confidential ? getInterviewViewForPlayer(game, localPlayerId) : null;
+  const myResponses = confidential ? (view?.myResponses ?? []) : (interview.answers ?? []);
+  const guest = confidential
+    ? (getPlayer(game, localPlayerId) ?? getPlayer(game, interview.guestPlayerId))
+    : getPlayer(game, interview.guestPlayerId);
+  const guestSeat = SEAT_MAP[confidential ? (guest?.primarySeatId ?? card.preferredSeat) : card.preferredSeat] ?? SEAT_MAP[card.preferredSeat];
   const country = COUNTRY_MAP[game.countryId];
   const hostAvatar = card.host === 'Jale Arıkan' ? 'anchor_jale' : 'anchor_tarik';
-  const done = interview.complete || game.phase === 'interview_done';
-  const stepIndex = Math.min(interview.step, card.steps.length - 1);
+  const done = confidential ? Boolean(view?.complete) : (interview.complete || game.phase === 'interview_done');
+  const canAnswer = confidential ? Boolean(view?.canAnswer) : !done;
+  const waitingForOthers = confidential && !done;
+  const stepIndex = Math.min(confidential ? (view?.myStep ?? 0) : interview.step, card.steps.length - 1);
   const stepData = card.steps[stepIndex];
-  const lastAnswer = interview.answers[interview.answers.length - 1] ?? null;
+  const lastAnswer = myResponses[myResponses.length - 1] ?? null;
   const lastBubble = lastAnswer ? BUBBLE_TYPES[lastAnswer.type] : null;
+  const totalSteps = card.steps.length;
 
-  const hostLine = done ? 'Kanal 90 izleyicileri adına teşekkürler. Bakalım yarın gazeteler ne yazacak?' : stepData.question;
-  const guestLine = lastAnswer ? `“${lastAnswer.quote}”` : 'Kamera açık, mikrofon açık... Cevabımı bekliyorlar.';
-  const hasTotals =
-    Object.keys(interview.totals.effects).length > 0 || interview.totals.capital !== 0 || interview.totals.baraj !== 0;
+  const activeTotals = useMemo(() => {
+    if (!confidential) return interview.totals;
+    if (view?.complete) return view.totals ?? { effects: {}, capital: 0, baraj: 0 };
+    return myResponses.reduce(
+      (acc, answer) => {
+        for (const [key, value] of Object.entries(answer.effects ?? {})) {
+          acc.effects[key] = Math.round(((acc.effects[key] ?? 0) + value) * 10) / 10;
+        }
+        acc.capital += answer.capital ?? 0;
+        acc.baraj = Math.round((acc.baraj + (answer.baraj ?? 0)) * 10) / 10;
+        return acc;
+      },
+      { effects: {}, capital: 0, baraj: 0 },
+    );
+  }, [confidential, interview.totals, view, myResponses]);
+
+  const hostLine = done
+    ? 'Kanal 90 izleyicileri adına teşekkürler. Bakalım yarın gazeteler ne yazacak?'
+    : waitingForOthers && !canAnswer
+      ? 'Kaydınız alındı. Diğer konukların gizli cevapları bekleniyor...'
+      : stepData.question;
+  const guestLine = lastAnswer
+    ? `“${lastAnswer.quote}”`
+    : waitingForOthers && !canAnswer
+      ? 'Cevaplarım kayıtlarda, sıra diğerlerinde.'
+      : 'Kamera açık, mikrofon açık... Cevabımı bekliyorlar.';
+  const hasTotals = Object.keys(activeTotals?.effects ?? {}).length > 0 || activeTotals?.capital !== 0 || activeTotals?.baraj !== 0;
+  const localStepLabel = done ? 'BİTTİ' : waitingForOthers && !canAnswer ? 'SENİN SORULAR BİTTİ' : `${stepIndex + 1}/${totalSteps}`;
+  const guestName = guest?.name ?? 'Konuk';
 
   useEffect(() => {
-    if (!keyboardEnabled || game.phase !== 'interview_dialogue') return undefined;
+    if (!keyboardEnabled || game.phase !== 'interview_dialogue' || !canAnswer) return undefined;
     const handler = (event) => {
       if (event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
       const tag = event.target?.tagName;
@@ -53,17 +97,18 @@ export default function InterviewScene({ game, onAnswer, onPublish, keyboardEnab
     const items = [
       { text: `SON DAKİKA: ${card.chyron}`, hot: true },
       { text: `Stüdyoda: ${card.title}` },
-      { text: `Konuk: ${guest.name} — ${guestSeat.title}` },
+      { text: `Konuk: ${guestName} — ${guestSeat.title}` },
       { text: `İktidar Barajı ${Math.round(game.powerThreshold)}/100` },
       {
         text: `Enflasyon ${formatIndicatorValue('inflation', game.indicators.inflation)} • Halk Desteği ${formatIndicatorValue('support', game.indicators.support)} • Sosyal Huzur ${formatIndicatorValue('social', game.indicators.social)}`,
       },
       { text: 'Kulis: Sadakat balonu barajı besler; popülist balonun faturası yarına kalır' },
+      ...(confidential ? [{ text: 'Gizli röportaj: her bakan kendi ekranında yanıtlar; toplam etki anonim raporla açıklanır' }] : []),
       ...(broken.length > 0 ? [{ text: `Kulis notu: ${broken.length} pazarlık sözü tutulmadı — sunucu baskıyı artırıyor`, hot: true }] : []),
       { text: 'Kanal 90 • Ana Haber • 20:00' },
     ];
     return items;
-  }, [card, guest.name, guestSeat.title, game.powerThreshold, game.indicators, game.interview]);
+  }, [card, guestName, guestSeat.title, game.powerThreshold, game.indicators, game.interview, confidential]);
 
   return (
     <div className="scene-enter relative min-h-[100svh] w-full overflow-hidden bg-[#0b161f]">
@@ -80,7 +125,7 @@ export default function InterviewScene({ game, onAnswer, onPublish, keyboardEnab
             </span>
           </div>
           <div className="flex shrink-0 items-center gap-2">
-            <span className="hidden font-crt text-base leading-none text-paper/60 sm:inline">Konuk: {guest.name}</span>
+            <span className="hidden font-crt text-base leading-none text-paper/60 sm:inline">Konuk: {guestName}</span>
             <span className="inline-flex items-center gap-1.5 border-2 border-onair bg-onair/15 px-2 py-1 font-pixel text-[8px] leading-none text-[#ff8b7e]">
               <span className="h-1.5 w-1.5 animate-blink rounded-full bg-onair" /> CANLI
             </span>
@@ -105,7 +150,7 @@ export default function InterviewScene({ game, onAnswer, onPublish, keyboardEnab
                 <div className="speech-bubble min-h-[128px] bg-paper px-3 py-2.5 text-ink">
                   <div className="flex flex-wrap items-center justify-between gap-1.5">
                     <span className="font-pixel text-[7px] uppercase tracking-wider text-[#1d5a88]">Sunucu • {card.host}</span>
-                    <span className="font-crt text-sm leading-none text-ink/50">SORU {done ? 'BİTTİ' : `${stepIndex + 1}/3`}</span>
+                    <span className="font-crt text-sm leading-none text-ink/50">SORU {localStepLabel}</span>
                   </div>
                   <p className="mt-1.5 font-elite text-[15px] leading-snug">
                     <TipText text={hostLine} />
@@ -129,7 +174,7 @@ export default function InterviewScene({ game, onAnswer, onPublish, keyboardEnab
                 >
                   <div className="flex flex-wrap items-center justify-between gap-1.5">
                     <span className="font-pixel text-[7px] uppercase tracking-wider" style={{ color: lastBubble?.ink ?? '#5b554b' }}>
-                      Konuk • {guest.name}
+                      Konuk • {guestName}
                     </span>
                     {lastBubble ? (
                       <span className="border-2 border-ink px-1.5 py-0.5 font-pixel text-[6px] uppercase leading-none tracking-wider text-white" style={{ backgroundColor: lastBubble.color }}>
@@ -144,12 +189,12 @@ export default function InterviewScene({ game, onAnswer, onPublish, keyboardEnab
                   <p className={`mt-1.5 font-elite text-[15px] leading-snug ${lastAnswer ? '' : 'italic'}`}>{guestLine}</p>
                 </div>
                 <div className="mt-5 flex flex-row-reverse items-end gap-2.5 text-right">
-                  <PixelAvatar variant={guestSeat.avatar} size={92} title={`${guest.name} — ${guestSeat.title}`} />
+                  <PixelAvatar variant={guestSeat.avatar} size={92} title={`${guestName} — ${guestSeat.title}`} />
                   <div className="min-w-0 pb-0.5">
                     <div className="font-pixel text-[7px] uppercase tracking-wider text-gold">{guestSeat.role}</div>
-                    <div className="mt-1 font-serif text-2xl font-black leading-none text-paper">{guest.name}</div>
+                    <div className="mt-1 font-serif text-2xl font-black leading-none text-paper">{guestName}</div>
                     <div className="mt-1 font-news text-base font-semibold uppercase leading-none text-paper/60">{guestSeat.title}</div>
-                    <div className="mt-1 font-crt text-sm leading-none text-paper/45">Siyasi Sermaye: {guest.politicalCapital}</div>
+                    <div className="mt-1 font-crt text-sm leading-none text-paper/45">Siyasi Sermaye: {guest?.politicalCapital ?? 0}</div>
                   </div>
                 </div>
               </div>
@@ -168,9 +213,9 @@ export default function InterviewScene({ game, onAnswer, onPublish, keyboardEnab
                 <span className="font-crt text-sm leading-none text-paper/55">Soru</span>
                 <div className="flex gap-1">
                   {card.steps.map((_, index) => {
-                    const answer = interview.answers[index];
+                    const answer = myResponses[index];
                     const bubble = answer ? BUBBLE_TYPES[answer.type] : null;
-                    const current = !done && index === stepIndex;
+                    const current = !done && canAnswer && index === stepIndex;
                     return (
                       <span
                         key={index}
@@ -191,10 +236,14 @@ export default function InterviewScene({ game, onAnswer, onPublish, keyboardEnab
             <div className="flex items-start justify-between gap-3 border-b border-paper/15 pb-3">
               <div>
                 <div className="font-pixel text-[8px] uppercase tracking-[0.14em] text-gold">
-                  {done ? 'YAYIN TAMAMLANDI' : `SORU ${stepIndex + 1} / 3`}
+                  {done ? (confidential ? 'ANONİM RAPOR HAZIR' : 'YAYIN TAMAMLANDI') : waitingForOthers && !canAnswer ? 'GİZLİ YANITIN KAYDEDİLDİ' : `SORU ${stepIndex + 1} / ${totalSteps}`}
                 </div>
                 <h2 className="mt-1.5 font-serif text-[26px] font-black leading-none text-paper sm:text-[30px]">
-                  {done ? 'Bant hazır, gazeteler yarın yazacak' : 'Nasıl cevap vereceksin?'}
+                  {done
+                    ? (confidential ? 'Toplam etki raporu yayımlandı' : 'Bant hazır, gazeteler yarın yazacak')
+                    : waitingForOthers && !canAnswer
+                      ? 'Diğer konuklar sırada'
+                      : 'Nasıl cevap vereceksin?'}
                 </h2>
               </div>
               <span className="hidden shrink-0 items-center gap-1.5 border-2 border-paper/25 px-2 py-1 font-pixel text-[7px] uppercase leading-none text-paper/70 sm:inline-flex">
@@ -202,26 +251,34 @@ export default function InterviewScene({ game, onAnswer, onPublish, keyboardEnab
               </span>
             </div>
 
-            {!done && (
+            {canAnswer && !done && (
               <p className="mt-2 text-xs leading-snug text-paper/60">
                 Bir <strong className="font-semibold text-paper/90">balon tipi</strong> seç: Sadakat, Fake Muhalefet ya da Kaçamak / Popülist. Her cevap
-                anında göstergelere işlenir; üç soru sonunda bant yayına girer. <span className="whitespace-nowrap font-crt text-sm text-paper/45">Klavye: A / B / C</span>
+                anında göstergelere işlenir; üç soru sonunda bant yayına girer.{' '}
+                <span className="whitespace-nowrap font-crt text-sm text-paper/45">Klavye: A / B / C</span>
+              </p>
+            )}
+            {confidential && canAnswer && !done && (
+              <p className="mt-2 border border-gold/35 bg-black/25 px-2.5 py-1.5 text-[11px] leading-snug text-paper/65">
+                Bu ekran sana özel. Yanıtların diğer bakanlardan gizli tutulur; yıl sonu raporunda yalnızca toplam etki görünür.
               </p>
             )}
 
             <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-2 border-paper/10 bg-black/25 px-2.5 py-2">
-              <span className="mr-1 font-pixel text-[7px] uppercase tracking-wider text-paper/45">Yayın Defteri</span>
+              <span className="mr-1 font-pixel text-[7px] uppercase tracking-wider text-paper/45">
+                {confidential ? 'Gizli Kayıtların (sadece sende)' : 'Yayın Defteri'}
+              </span>
               {hasTotals ? (
-                <EffectChips effects={interview.totals.effects} baraj={interview.totals.baraj} capital={interview.totals.capital} compact />
+                <EffectChips effects={activeTotals.effects} baraj={activeTotals.baraj} capital={activeTotals.capital} compact />
               ) : (
                 <span className="font-crt text-base leading-none text-paper/40">Henüz kayıt yok — ilk soru masada.</span>
               )}
               <span className="ml-auto inline-flex items-center gap-1 font-crt text-sm leading-none text-paper/45">
-                <Sparkles size={11} className="text-gold" aria-hidden="true" /> Anlık etki
+                <Sparkles size={11} className="text-gold" aria-hidden="true" /> {confidential && !done ? 'Kişisel önizleme' : 'Anlık etki'}
               </span>
             </div>
 
-            {!done ? (
+            {canAnswer && !done ? (
               <>
                 <div className="mt-3 space-y-2.5">
                   {BUBBLE_ORDER.map((type, index) => {
@@ -263,30 +320,106 @@ export default function InterviewScene({ game, onAnswer, onPublish, keyboardEnab
                   {bubbleDualityHint(lastAnswer)}
                 </div>
               </>
+            ) : waitingForOthers ? (
+              <div className="mt-3 flex flex-1 flex-col">
+                <div className="border-[3px] border-ink bg-paper p-3.5 text-ink shadow-pixelSm">
+                  <div className="kicker">Gizli Yanıtlar • {card.title}</div>
+                  <p className="mt-2 text-[13px] leading-snug text-ink/75">
+                    {myResponses.length > 0
+                      ? 'Kendi yanıtların kaydedildi. Diğer oyuncuların yanıtları yıl sonuna kadar gizli kalacak.'
+                      : 'Bu röportajda aktif bir koltuğun yok; diğer katılımcıların yanıtları bekleniyor.'}
+                  </p>
+                  {myResponses.length > 0 && (
+                    <div className="mt-2 space-y-2">
+                      {myResponses.map((answer, index) => {
+                        const bubble = BUBBLE_TYPES[answer.type];
+                        return (
+                          <div key={answer.step} className="flex items-start gap-2">
+                            <span
+                              className="mt-0.5 shrink-0 px-1.5 py-0.5 font-pixel text-[6px] uppercase leading-none tracking-wider text-white"
+                              style={{ backgroundColor: bubble.color }}
+                            >
+                              {index + 1}. {bubble.label}
+                            </span>
+                            <span className="font-elite text-[13px] leading-snug text-ink/80">“{answer.quote}”</span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                  <div className="mt-3 border-t-2 border-dashed border-ink/25 pt-2.5">
+                    <div className="font-pixel text-[7px] uppercase tracking-wider text-ink/50">Katılımcı İlerlemesi</div>
+                    <div className="mt-1.5 grid gap-1 sm:grid-cols-2">
+                      {(view?.participants ?? []).map((p) => (
+                        <div key={p.playerId} className="flex items-center justify-between gap-2 border border-ink/15 bg-white/50 px-2 py-1 font-crt text-sm leading-none">
+                          <span className="truncate">
+                            {p.name}
+                            {p.playerId === localPlayerId ? ' (Sen)' : ''}
+                          </span>
+                          <span className={p.completed ? 'text-[#2f5b2b]' : 'text-ink/50'}>
+                            {p.completed ? 'Tamamlandı' : `${p.answeredCount}/${totalSteps}`}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+                <div className="mt-3 border-2 border-dashed border-paper/20 bg-black/25 px-3 py-2 text-xs leading-snug text-paper/65">
+                  Yanıtlar diğer oyuncu ekranlarından gizli. Tüm katılımcılar bitirince yalnızca toplam makro ve anket etkileri anonim
+                  rapor olarak yayımlanır.
+                </div>
+              </div>
             ) : (
               <div className="mt-3 flex flex-1 flex-col">
                 <div className="border-[3px] border-ink bg-paper p-3.5 text-ink shadow-pixelSm">
-                  <div className="kicker">Yayın Özeti • {card.title}</div>
-                  <div className="mt-2 space-y-2">
-                    {interview.answers.map((answer, index) => {
-                      const bubble = BUBBLE_TYPES[answer.type];
-                      return (
-                        <div key={answer.step} className="flex items-start gap-2">
-                          <span
-                            className="mt-0.5 shrink-0 px-1.5 py-0.5 font-pixel text-[6px] uppercase leading-none tracking-wider text-white"
-                            style={{ backgroundColor: bubble.color }}
-                          >
-                            {index + 1}. {bubble.label}
-                          </span>
-                          <span className="font-elite text-[13px] leading-snug text-ink/80">“{answer.quote}”</span>
-                        </div>
-                      );
-                    })}
+                  <div className="kicker">{confidential ? 'Anonim Etki Raporu' : 'Yayın Özeti'} • {card.title}</div>
+                  {confidential && (
+                    <p className="mt-1.5 text-[11px] leading-snug text-ink/65">{view?.instructions}</p>
+                  )}
+                  {myResponses.length > 0 && (
+                    <div className="mt-2 space-y-2">
+                      {myResponses.map((answer, index) => {
+                        const bubble = BUBBLE_TYPES[answer.type];
+                        return (
+                          <div key={answer.step} className="flex items-start gap-2">
+                            <span
+                              className="mt-0.5 shrink-0 px-1.5 py-0.5 font-pixel text-[6px] uppercase leading-none tracking-wider text-white"
+                              style={{ backgroundColor: bubble.color }}
+                            >
+                              {index + 1}. {bubble.label}
+                            </span>
+                            <span className="font-elite text-[13px] leading-snug text-ink/80">“{answer.quote}”</span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                  <div className="mt-3 border-t-2 border-dashed border-ink/25 pt-2.5">
+                    <div className="mb-1.5 font-pixel text-[7px] uppercase tracking-wider text-ink/50">
+                      {confidential ? 'Toplam Anonim Etki' : 'Toplam'}
+                    </div>
+                    <EffectChips effects={activeTotals.effects} baraj={activeTotals.baraj} capital={activeTotals.capital} compact />
                   </div>
-                  <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t-2 border-dashed border-ink/25 pt-2.5">
-                    <span className="mr-1 font-pixel text-[7px] uppercase tracking-wider text-ink/50">Toplam</span>
-                    <EffectChips effects={interview.totals.effects} baraj={interview.totals.baraj} capital={interview.totals.capital} compact />
-                  </div>
+                  {confidential && view?.anonymousReport?.perQuestion?.length > 0 && (
+                    <div className="mt-3 border-t-2 border-dashed border-ink/25 pt-2.5">
+                      <div className="font-pixel text-[7px] uppercase tracking-wider text-ink/50">Soru Bazında Toplam (Anonim)</div>
+                      <div className="mt-1.5 grid gap-1 sm:grid-cols-3">
+                        {view.anonymousReport.perQuestion.map((row) => (
+                          <div key={row.step} className="border border-ink/15 bg-white/50 px-2 py-1.5">
+                            <div className="font-pixel text-[6px] uppercase tracking-wider text-ink/45">
+                              Soru {row.step} • {row.answerCount} cevap
+                            </div>
+                            <div className="mt-1 font-crt text-sm leading-tight text-ink/70">
+                              {formatInlineEffects(row.effects, row.baraj) || 'Etkisiz'}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                      <p className="mt-2 text-[11px] italic leading-snug text-ink/55">
+                        Hangi bakanın hangi cevabı hangi etkiyi yarattığı açıklanmaz.
+                      </p>
+                    </div>
+                  )}
                 </div>
                 <div className="mt-3 border-2 border-dashed border-paper/20 bg-black/25 px-3 py-2 text-xs leading-snug text-paper/65">
                   Sırada <strong className="text-paper/90">Yıl Sonu Gazetesi</strong> var: 8 göstergedeki sayısal değişim, baş manşet ve ekonomiye göre

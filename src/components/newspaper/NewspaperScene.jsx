@@ -328,6 +328,59 @@ export default function NewspaperScene({ game, onAdvance }) {
             </div>
           )}
 
+          {paper.yearEndReveal?.choices?.length > 0 && (
+            <div className="mt-4 border-t-2 border-ink pt-3">
+              <div className="flex flex-wrap items-end justify-between gap-2">
+                <h3 className="font-serif text-xl font-black leading-none text-ink">Yıl Sonu Açıklanan Gizli Kayıtlar</h3>
+                <span className="font-crt text-sm leading-none text-ink/55">
+                  {paper.yearEndReveal.choiceCount} seçim • yıl sonu açıklaması
+                </span>
+              </div>
+              <p className="mt-1 text-[12px] leading-snug text-ink/65">
+                Bütçe tahsisi ve çeyrek içi seçimlerde kimin hangi seçeneğe bastığı yıl boyunca gizliydi; yıl sonu özetiyle toplu olarak
+                açıklandı.
+              </p>
+              <div className="mt-2 grid gap-1.5 sm:grid-cols-2">
+                {paper.yearEndReveal.choices.map((choice) => (
+                  <div key={choice.id} className="flex items-start justify-between gap-2 border border-ink/15 bg-white/50 px-2 py-1.5 text-[12px] leading-snug">
+                    <span className="min-w-0">
+                      <strong className="font-semibold">{choice.playerName ?? '—'}</strong>{' '}
+                      <span className="text-ink/50">• {SEAT_MAP[choice.seatId]?.short ?? choice.seatId ?? 'Diğer'}</span>
+                      <span className="block text-ink/70">
+                        {choice.label}
+                        {choice.detail ? ` — “${String(choice.detail).slice(0, 90)}”` : ''}
+                      </span>
+                    </span>
+                    <span className="shrink-0 font-crt text-[11px] uppercase text-ink/40">
+                      {choice.source === 'budget'
+                        ? 'Bütçe'
+                        : choice.source === 'policy_text'
+                          ? 'Politika'
+                          : choice.source === 'quarter_decision'
+                            ? 'Çeyrek'
+                            : 'Karar'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+              {paper.ministerMetrics && (
+                <div className="mt-3 border-t-2 border-dashed border-ink/20 pt-2.5">
+                  <div className="font-pixel text-[7px] uppercase tracking-wider text-ink/50">Bakan Metrikleri (Yıl Sonu)</div>
+                  <div className="mt-1.5 grid gap-1 sm:grid-cols-2 lg:grid-cols-3">
+                    {Object.entries(paper.ministerMetrics).map(([seatId, metrics]) => (
+                      <div key={seatId} className="flex items-center justify-between gap-2 border border-ink/15 bg-white/50 px-2 py-1.5 font-crt text-sm leading-none">
+                        <span className="font-news font-bold uppercase">{SEAT_MAP[seatId]?.short ?? seatId}</span>
+                        <span className="text-ink/70">
+                          Sadakat {metrics.loyalty} • Destek {metrics.publicSupport} • Çalışkanlık {metrics.diligence}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           {previousEditions.length > 0 && (
             <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-1 border-t-2 border-ink pt-2.5 font-news text-sm font-semibold uppercase tracking-wide text-ink/60">
               <span className="bg-ink px-1.5 py-0.5 text-[11px] font-bold tracking-wider text-gold">Arşiv</span>
