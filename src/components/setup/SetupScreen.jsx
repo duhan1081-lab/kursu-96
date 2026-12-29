@@ -83,6 +83,8 @@ export default function SetupScreen({ onStart, onStartLobby, initialSetup, onOpe
   const seatPackages = useMemo(() => seatsForPlayerCount(playerCount), [playerCount]);
   const ai = aiStatus();
   const [roomCodeInput, setRoomCodeInput] = useState('');
+  const [joinName, setJoinName] = useState('');
+  const [joinAvatar, setJoinAvatar] = useState(AVATAR_PRESETS[1]);
   const [roomBusy, setRoomBusy] = useState(false);
   const [roomMsg, setRoomMsg] = useState('');
 
@@ -92,7 +94,11 @@ export default function SetupScreen({ onStart, onStartLobby, initialSetup, onOpe
     finally { setRoomBusy(false); }
   };
   const handleJoinRoom = async () => {
-    try { setRoomBusy(true); setRoomMsg(''); const meta = await onJoinRoom?.(roomCodeInput); if (meta?.code) setRoomMsg(`Odaya bağlandın: ${meta.code}`); }
+    try {
+      setRoomBusy(true); setRoomMsg('');
+      const meta = await onJoinRoom?.(roomCodeInput, { name: joinName, avatar: joinAvatar });
+      if (meta?.code) setRoomMsg(`Odaya bağlandın: ${meta.code}`);
+    }
     catch (e) { setRoomMsg(String(e?.message || e)); }
     finally { setRoomBusy(false); }
   };
@@ -367,17 +373,27 @@ export default function SetupScreen({ onStart, onStartLobby, initialSetup, onOpe
                 <div className="flex items-center justify-between gap-2">
                   <div>
                     <div className="font-pixel text-[7px] uppercase tracking-wider text-brick">Oda (Çoklu Cihaz / Realtime)</div>
-                    <div className="mt-1 text-xs leading-snug text-ink/65">Supabase env varsa Realtime, yoksa local-fallback (aynı cihaz/sekme) kullanılır.</div>
+                    <div className="mt-1 text-xs leading-snug text-ink/65">Supabase env varsa Realtime, yoksa local-fallback (sadece aynı cihaz/sekme) kullanılır.</div>
                   </div>
-                  {room?.code && <span className="border-2 border-ink bg-ink px-2 py-1 font-pixel text-[8px] text-gold">{room.code}</span>}
+                  <div className="flex items-center gap-2">
+                    {room?.code && <span className="border-2 border-ink bg-ink px-2 py-1 font-pixel text-[8px] text-gold">{room.code}</span>}
+                    <span className={`border-2 px-2 py-1 font-pixel text-[7px] uppercase ${room?.configured || (room?.code && room?.mode === 'supabase') ? 'border-teal bg-teal/10 text-teal' : 'border-mustard bg-mustard/10 text-[#8a5a12]'}`}>
+                      {room?.code ? ((room?.configured || room?.mode === 'supabase') ? 'Canlı Bağlantı (Supabase)' : 'Yerel Yedek (Sadece Aynı Cihaz)') : (ai.offline ? 'Yerel Yedek (Sadece Aynı Cihaz)' : 'Bağlantı Hazır')}
+                    </span>
+                  </div>
                 </div>
                 <div className="mt-2 flex flex-wrap gap-2">
                   <button type="button" disabled={roomBusy} onClick={handleHostRoom} className="btn-pixel !px-3 !py-2 !text-[8px] !bg-[#2f5b2b] !text-paper">Oda Kur</button>
                   <input value={roomCodeInput} onChange={(e) => setRoomCodeInput(e.target.value.replace(/\D/g, '').slice(0, 6))} placeholder="6 haneli kod" className="w-32 border-2 border-ink/25 bg-white px-2 py-1 font-crt text-base text-ink" />
+                  <input value={joinName} onChange={(e) => setJoinName(e.target.value)} maxLength={18} placeholder="Adın (katılım)" className="w-32 border-2 border-ink/25 bg-white px-2 py-1 text-sm text-ink" />
+                  <select value={joinAvatar} onChange={(e) => setJoinAvatar(e.target.value)} className="border-2 border-ink/25 bg-white px-1 py-1 text-sm text-ink">
+                    {AVATAR_PRESETS.map((a) => <option key={a} value={a}>{AVATAR_LABELS[a] || a}</option>)}
+                  </select>
                   <button type="button" disabled={roomBusy} onClick={handleJoinRoom} className="btn-pixel !px-3 !py-2 !text-[8px]">Katıl</button>
                   {room?.code && <button type="button" disabled={roomBusy} onClick={() => { onLeaveRoom?.(); setRoomMsg('Oda bağlantısı bırakıldı.'); }} className="btn-pixel !px-3 !py-2 !text-[8px] !bg-[#8c3229] !text-paper">Ayrıl</button>}
                 </div>
-                {(roomMsg || room?.code) && <div className="mt-2 font-crt text-sm text-ink/60">{roomMsg || `Aktif oda: ${room.code} (${room.configured ? 'Supabase' : 'local-fallback'})`}</div>}
+                {(roomMsg || room?.code) && <div className="mt-2 font-crt text-sm text-ink/60">{roomMsg || `Aktif oda: ${room.code} (${(room.configured || room.mode === 'supabase') ? 'Supabase' : 'local-fallback'})`}</div>}
+                {room?.code && !(room?.configured || room?.mode === 'supabase') && <div className="mt-1 text-xs text-[#8a5a12]">Uyarı: Supabase env yok. Bu mod sadece aynı cihaz/sekmede çalışır; farklı cihazlar arası senkron olmaz.</div>}
               </div>
 
               <button type="button" onClick={handleStart} className="btn-pixel btn-primary group w-full !py-3.5 !text-[12px]">

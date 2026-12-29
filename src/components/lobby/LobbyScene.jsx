@@ -205,11 +205,21 @@ export default function LobbyScene({ game, room, localPlayerId = null, onUpdateS
               <h2 className="mt-1 font-serif text-3xl font-black leading-none">Kabine toplanıyor</h2>
               <p className="mt-2 text-sm text-ink/70">Oyuncular isim + piksel karakter seçer. Boş slotlar silüet olarak görünür. Herkes hazır olunca Cumhurbaşkanı seçimine geçilir.</p>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap justify-end">
               {room?.code && <div className="border-2 border-ink bg-ink px-3 py-2 font-pixel text-[9px] uppercase text-gold">ODA {room.code}</div>}
+              {room?.code && (
+                <div className={`border-2 px-3 py-2 font-pixel text-[7px] uppercase ${(room?.configured || room?.mode === 'supabase') ? 'border-teal bg-teal/10 text-teal' : 'border-mustard bg-mustard/10 text-[#8a5a12]'}`}>
+                  {(room?.configured || room?.mode === 'supabase') ? 'Canlı Bağlantı (Supabase)' : 'Yerel Yedek (Sadece Aynı Cihaz)'}
+                </div>
+              )}
               <div className="border-2 border-ink/25 bg-white px-3 py-2 font-crt text-base">{filledCount}/{lobby?.capacity ?? slots.length} dolu</div>
             </div>
           </div>
+          {room?.code && !(room?.configured || room?.mode === 'supabase') && (
+            <div className="mt-3 border-2 border-mustard bg-mustard/10 px-3 py-2 text-sm text-[#7a4f10]">
+              Supabase env yok: bu lobi yalnızca aynı cihaz/sekmede senkron olur. Farklı cihazlar için VITE_SUPABASE_URL ve VITE_SUPABASE_ANON_KEY gerekir.
+            </div>
+          )}
 
           <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {slots.map((slot, index) => (

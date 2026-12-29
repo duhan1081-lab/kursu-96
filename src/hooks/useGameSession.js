@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { createGame, createLobbyGame, getScene, normalizeGameState } from '../game/engine';
-import { createRoom as createRoomMeta, joinRoom as joinRoomMeta, leaveRoom as leaveRoomMeta, loadRoomMeta, pullRoomState, pushRoomState, subscribeRoom, updateRoomMeta } from '../services/room';
+import { createGame, createLobbyGame, getScene, joinLobby, normalizeGameState } from '../game/engine';
+import { createRoom as createRoomMeta, joinRoom as joinRoomMeta, leaveRoom as leaveRoomMeta, loadRoomMeta, pullRoomState, pushRoomState, subscribeRoom, updateRoomMeta, saveRoomMeta as saveRoomMetaLocal } from '../services/room';
 
 const GAME_KEY = 'kursu96:game:v1';
 const SETUP_KEY = 'kursu96:setup:v1';
@@ -65,13 +65,21 @@ export default function useGameSession() {
   useEffect(() => {
     if (!room?.code) return undefined;
     let cancelled = false;
-    subscribeRoom(room.code, (incoming) => {
-      if (cancelled || !isValidGameState(incoming)) return;
-      const normalized = normalizeGameState(incoming);
-      const serialized = JSON.stringify(normalized);
-      if (serialized === lastPushedRef.current) return;
-      gameRef.current = normalized;
-      setGame(normalized);
+    subscribeRoom(
+      room.code,
+      (incoming) => {
+        if (cancelled || !isValidGameState(incoming)) return;
+        const normalized = normalizeGameState(incoming);
+        const serialized = JSON.stringify(normalized);
+        if (serialized === lastPushedRef.current) return;
+        gameRef.current = normalized;
+        setGame(normalized);
+      },
+      () => gameRef.current,
+    ).then((info) => {
+      if (!cancelled && info?.mode) {
+        setRoom((prev) => (prev && prev.code === room.code && prev.mode !== info.mode ? { ...prev, mode: info.mode } : prev));
+      }
     }).catch(() => {});
     return () => {
       cancelled = true;
@@ -185,14 +193,20 @@ export default function useGameSession() {
     return meta;
   }, []);
 
-  const joinRoom = useCallback(async (code) => {
+  const joinRoom = useCallback(async (code, identity = {}) => {
     const meta = await joinRoomMeta(code);
-    setRoom(meta);
-    const remote = await pullRoomState(meta.code);
+    const withIdentity = {
+      ...meta,
+      pendingName: (identity.name || '').trim().slice(0, 24),
+      pendingAvatar: identity.avatar || null,
+    };
+    saveRoomMetaLocal(withIdentity);
+    setRoom(withIdentity);
+    const remote = await pullRoomState(withIdentity.code);
     if (remote && isValidGameState(remote)) {
       commit(normalizeGameState(remote));
     }
-    return meta;
+    return withIdentity;
   }, [commit]);
 
   const bindRoomPlayer = useCallback((slotId, playerId) => {

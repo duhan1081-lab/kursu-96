@@ -90,11 +90,24 @@ export function unsubscribeRoom() {
   activeCode = null;
 }
 
-export async function subscribeRoom(code, onState) {
+export async function subscribeRoom(code, onStateOrOpts = {}, maybeGetState) {
+  let onState;
+  let getState;
+  if (typeof onStateOrOpts === 'function') {
+    onState = onStateOrOpts;
+    getState = typeof maybeGetState === 'function' ? maybeGetState : undefined;
+  } else {
+    onState = onStateOrOpts?.onState;
+    getState = onStateOrOpts?.getState;
+  }
   const normalized = normalizeRoomCode(code);
   if (!normalized) return { mode: 'none' };
   unsubscribeRoom();
   activeCode = normalized;
+
+  const emitState = (state, source) => {
+    if (state && typeof onState === 'function') onState(state, { source });
+  };
 
   // Same-browser-tab fallback (works even without Supabase)
   if (typeof BroadcastChannel !== 'undefined') {
@@ -102,7 +115,13 @@ export async function subscribeRoom(code, onState) {
       localChannel = new BroadcastChannel(`kursu96-room-${normalized}`);
       localChannel.onmessage = (event) => {
         const payload = event?.data;
-        if (payload?.type === 'state' && payload.state) onState(payload.state, { source: 'local-broadcast' });
+        if (payload?.type === 'state' && payload.state) emitState(payload.state, 'local-broadcast');
+        if (payload?.type === 'request_state') {
+          const current = typeof getState === 'function' ? getState() : null;
+          if (current) {
+            try { localChannel?.postMessage({ type: 'state', state: current, at: Date.now() }); } catch {}
+          }
+        }
       };
     } catch {
       localChannel = null;
@@ -110,13 +129,27 @@ export async function subscribeRoom(code, onState) {
   }
 
   const supabase = getClient();
-  if (!supabase) return { mode: 'local-fallback', code: normalized };
+  if (!supabase) {
+    // Ask other tabs for latest snapshot
+    try { localChannel?.postMessage({ type: 'request_state', at: Date.now() }); } catch {}
+    return { mode: 'local-fallback', code: normalized };
+  }
 
   channel = supabase.channel(`kursu96-room-${normalized}`, { config: { broadcast: { self: false } } });
   channel.on('broadcast', { event: 'state' }, ({ payload }) => {
-    if (payload?.state) onState(payload.state, { source: 'supabase' });
+    if (payload?.state) emitState(payload.state, 'supabase');
+  });
+  channel.on('broadcast', { event: 'request_state' }, () => {
+    const current = typeof getState === 'function' ? getState() : null;
+    if (current && channel) {
+      channel.send({ type: 'broadcast', event: 'state', payload: { type: 'state', state: current, at: Date.now() } }).catch(() => {});
+    }
   });
   await channel.subscribe();
+  // Ask existing peers/host for current snapshot
+  try { await channel.send({ type: 'broadcast', event: 'request_state', payload: { at: Date.now() } }); } catch {}
+  // Also listen/respond on local channel in case of mixed same-browser tabs
+  try { localChannel?.postMessage({ type: 'request_state', at: Date.now() }); } catch {}
   return { mode: 'supabase', code: normalized };
 }
 

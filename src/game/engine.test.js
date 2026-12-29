@@ -1160,6 +1160,22 @@ describe('Lobi / Cumhurbaşkanı seçimi / Kabine atama', () => {
     expect(canLocalPlayerVote({ roomMode: true, localPlayerId: null, voterId: 'p1' })).toBe(false);
   });
 
+  it('oda katılımı lobby.slots içine eklenir ve normalize sonrası korunur (senkron snapshot)', () => {
+    let host = createLobbyGame({ countryId: 'tr', playerCount: 4, hostName: 'Host', hostAvatar: 'president', roomCode: '654321' });
+    // guest joins
+    host = joinLobby(host, { name: 'Misafir', avatar: 'trade' });
+    expect(host.lobby.slots[1].name).toBe('Misafir');
+    expect(host.lobby.slots[1].avatar).toBe('trade');
+    // simulate snapshot received by another client
+    const snapshot = JSON.parse(JSON.stringify(host));
+    const normalized = normalizeGameState(snapshot);
+    expect(normalized.lobby.slots[0].name).toBe('Host');
+    expect(normalized.lobby.slots[1].name).toBe('Misafir');
+    expect(normalized.lobby.slots[1].avatar).toBe('trade');
+    expect(normalized.lobby.slots[2].name).toBe('');
+    expect(normalized.lobby.slots[2].connected).toBe(false);
+  });
+
   it('lobi oluşturur, slot günceller ve seçim başlatır', () => {
     let state = createLobbyGame({ countryId: 'de', playerCount: 4, hostName: 'Host', hostAvatar: 'president', roomCode: '123456' });
     expect(state.phase).toBe('lobby');
