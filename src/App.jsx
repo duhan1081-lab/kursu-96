@@ -13,7 +13,6 @@ import {
   chooseDirective,
   assignCabinetSeat,
   confirmCabinet,
-  getPlayerVisibleState,
   getScene,
   joinLobby,
   openBallot,
@@ -34,6 +33,7 @@ import {
 } from './game/engine';
 import { createPolicyAiHook } from './services/ai';
 import { getScrollResetKey } from './utils/scrollReset';
+import { getSessionView, resolveMicroPolicyActor } from './utils/sessionView';
 import useGameSession from './hooks/useGameSession';
 import SetupScreen from './components/setup/SetupScreen';
 import LobbyScene from './components/lobby/LobbyScene';
@@ -175,9 +175,7 @@ export default function App() {
     setAiOpen(true);
   }, []);
 
-  const online = Boolean(room?.code);
-  const actorId = online ? (room?.playerId ?? null) : null;
-  const displayGame = game && online && actorId ? getPlayerVisibleState(game, actorId) : game;
+  const { online, actorId, displayGame, waitingForPlayer: onlineWaitingForPlayer } = getSessionView(game, room);
 
   const handleBudget = useCallback((payload) => apply((state) => {
     if (online && !actorId) return state;
@@ -188,9 +186,10 @@ export default function App() {
     return setPolicySetting(state, seatId, optionId, actorId);
   }), [apply, online, actorId]);
 
-  const handleMicroPolicy = useCallback((seatId, policyId, optionId) => apply((state) => {
-    if (online && !actorId) return state;
-    return setMicroPolicy(state, actorId, seatId, policyId, optionId);
+  const handleMicroPolicy = useCallback((seatId, policyId, optionId, localActorId = null) => apply((state) => {
+    const resolvedActor = resolveMicroPolicyActor({ online, actorId, localActorId, seatId, state });
+    if (online && !resolvedActor) return state;
+    return setMicroPolicy(state, resolvedActor, seatId, policyId, optionId);
   }), [apply, online, actorId]);
   const handleDirective = useCallback((directiveId) => apply((state) => {
     if (online && !actorId) return state;
@@ -248,7 +247,10 @@ export default function App() {
     if (online && !actorId) return state;
     return resolveVeto(state, useVeto, actorId);
   }), [apply, online, actorId]);
-  const handleProceedToInterview = useCallback(() => apply((state) => proceedToInterview(state)), [apply]);
+  const handleProceedToInterview = useCallback(() => apply((state) => {
+    if (!canHostStartGame(room)) return state;
+    return proceedToInterview(state, { room });
+  }), [apply, room]);
   const handleAnswer = useCallback((type) => apply((state) => {
     if (online) {
       if (!actorId) return state;
@@ -257,10 +259,22 @@ export default function App() {
     }
     return answerInterview(state, type);
   }), [apply, online, actorId]);
-  const handlePublish = useCallback(() => apply((state) => publishNewspaper(state)), [apply]);
-  const handleNewspaperAdvance = useCallback(() => apply((state) => advanceFromNewspaper(state)), [apply]);
-  const handleOpenBallot = useCallback(() => apply((state) => openBallot(state)), [apply]);
-  const handleCapitalContinue = useCallback(() => apply((state) => advanceFromCapital(state)), [apply]);
+  const handlePublish = useCallback(() => apply((state) => {
+    if (!canHostStartGame(room)) return state;
+    return publishNewspaper(state, { room });
+  }), [apply, room]);
+  const handleNewspaperAdvance = useCallback(() => apply((state) => {
+    if (!canHostStartGame(room)) return state;
+    return advanceFromNewspaper(state, { room });
+  }), [apply, room]);
+  const handleOpenBallot = useCallback(() => apply((state) => {
+    if (!canHostStartGame(room)) return state;
+    return openBallot(state, { room });
+  }), [apply, room]);
+  const handleCapitalContinue = useCallback(() => apply((state) => {
+    if (!canHostStartGame(room)) return state;
+    return advanceFromCapital(state, { room });
+  }), [apply, room]);
   const handleKingmakerVote = useCallback((finalistId) => apply((state) => {
     if (online && !actorId) return state;
     return castKingmakerVote(state, finalistId, actorId);
@@ -309,7 +323,10 @@ export default function App() {
   let content;
   let scene = 'setup';
 
-  if (!game) {
+  if (onlineWaitingForPlayer) {
+    scene = getScene(game.phase);
+    content = <RoomWaitScene room={room} onLeave={leaveRoom} onRetry={refreshRoomSnapshot} />;
+  } else if (!game) {
     if (room?.code && room.role === 'guest') {
       content = <RoomWaitScene room={room} onLeave={leaveRoom} onRetry={refreshRoomSnapshot} />;
     } else {
@@ -405,9 +422,9 @@ export default function App() {
 
   return (
     <div className="relative min-h-[100svh] w-full overflow-x-hidden bg-coal text-paper">
-      {game && scene !== 'setup' && (
+      {displayGame && scene !== 'setup' && (
         <GameHud
-          game={game}
+          game={displayGame}
           room={room}
           onHelp={() => setHelpOpen(true)}
           onAi={() => openAi('policy')}
@@ -423,18 +440,18 @@ export default function App() {
 
       <HelpModal open={helpOpen} onClose={() => setHelpOpen(false)} />
 
-      {game && (
+      {displayGame && (
         <MenuModal
           open={menuOpen}
           onClose={() => setMenuOpen(false)}
-          game={game}
+          game={displayGame}
           onRestart={handleRestartSameSetup}
           onQuit={handleQuitToSetup}
         />
       )}
 
-      {game && (
-        <AiAdvisorModal key={game.id} open={aiOpen} onClose={() => setAiOpen(false)} game={game} initialTab={aiTab} />
+      {displayGame && (
+        <AiAdvisorModal key={displayGame.id} open={aiOpen} onClose={() => setAiOpen(false)} game={displayGame} initialTab={aiTab} />
       )}
 
       <ErrorToast message={error} onClose={clearError} />

@@ -1,7 +1,7 @@
 ﻿import { describe, it, expect, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ParliamentScene from './ParliamentScene';
-import { createGame, getPlayerVisibleState, setMicroPolicy, submitPolicyText } from '../../game/engine';
+import { createGame, getPlayerVisibleState, setMicroPolicy, submitPolicyText, submitPolicyTextAsync } from '../../game/engine';
 
 function makeState() {
   let state = createGame({ countryId: 'tr', playerCount: 6, playerNames: ['A','B','C','D','E','F'] });
@@ -89,5 +89,24 @@ describe('ParliamentScene politika yazımı', () => {
     expect(html).not.toContain('Enflasyonu düşürmek için sıkı para politikası');
     expect(html).not.toContain('1. politika');
     expect(html).toContain('(0/3)');
+  });
+
+  it('AI fallback olduğunda politika kaydında açık uyarı rozeti gösterilir', async () => {
+    const base = makeState();
+    const treasuryId = base.seats.treasury;
+    const failingHook = async () => {
+      throw new Error('timeout');
+    };
+    failingHook.configured = true;
+    const state = await submitPolicyTextAsync(
+      base,
+      treasuryId,
+      'Enflasyonu düşürmek için sıkı para politikası uygulayacağız.',
+      { aiHook: failingHook },
+    );
+    const view = getPlayerVisibleState(state, treasuryId);
+    const html = renderScene(view, treasuryId);
+    expect(html).toContain('AI uyarısı');
+    expect(html).toContain('kural tabanlı motor kullanıldı');
   });
 });

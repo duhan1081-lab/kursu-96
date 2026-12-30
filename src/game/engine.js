@@ -805,6 +805,8 @@ function startYear(next, year) {
   next.fogOfWar = defaultFogOfWar(year);
   next.yearEndReveal = null;
   next.quarterSession = defaultQuarterSession(year);
+  // Darbe/muhtıra baskısı yıllar arasında birikip sınırsız büyümesin; yeni yıl temiz sayfayla başlar.
+  next.coupPressure = defaultCoupPressure();
   ensureMinisterMetrics(next);
   ensurePromises(next);
   applyDuePendingEffects(next);
@@ -1124,15 +1126,15 @@ export function getMicroPoliciesView(state, viewerId = null) {
   ensureMicroPolicies(state);
   const out = {};
   for (const [seatId, def] of Object.entries(MICRO_POLICY_DEFS)) {
-    const visible = !viewerId || canPlayerActForSeat(state, seatId, viewerId) || state?.maskedFor === viewerId && false;
+    const visible = !viewerId || canPlayerActForSeat(state, seatId, viewerId);
     out[seatId] = {
       seatId,
       title: def.title,
-      visible: !viewerId || canPlayerActForSeat(state, seatId, viewerId),
+      visible,
       policies: (def.policies || []).map((policy) => ({
         id: policy.id,
         title: policy.title,
-        selectedOptionId: (!viewerId || canPlayerActForSeat(state, seatId, viewerId)) ? (state.microPolicies?.[seatId]?.[policy.id] ?? policy.defaultOptionId) : null,
+        selectedOptionId: visible ? (state.microPolicies?.[seatId]?.[policy.id] ?? policy.defaultOptionId) : null,
         options: policy.options.map((o) => ({ id: o.id, label: o.label })),
       })),
     };
@@ -1519,7 +1521,8 @@ export function resolveVeto(state, useVeto, actorId = null) {
   return next;
 }
 
-export function proceedToInterview(state) {
+export function proceedToInterview(state, options = {}) {
+  assertHostAction(options);
   if (state.phase !== 'parliament_result') fail('Önce meclis oylaması sonuçlanmalı.');
   const next = clone(state);
   const card = getInterviewForYear(next.year, { order: next.interviewOrder, shuffleSeed: next.shuffleSeed });
@@ -1680,7 +1683,8 @@ export function computeEconomicDrift(indicators) {
   return { baraj, notes };
 }
 
-export function publishNewspaper(state) {
+export function publishNewspaper(state, options = {}) {
+  assertHostAction(options);
   if (state.phase !== 'interview_done') fail('Önce röportaj tamamlanmalı.');
   const next = clone(state);
   ensureVoterGroups(next);
@@ -1772,7 +1776,8 @@ export function publishNewspaper(state) {
   return next;
 }
 
-export function advanceFromNewspaper(state) {
+export function advanceFromNewspaper(state, options = {}) {
+  assertHostAction(options);
   if (state.phase !== 'newspaper') fail('Önce yıl sonu gazetesi kapatılmalı.');
   if (state.year >= state.termYears) return beginElection(state);
   const next = clone(state);
@@ -1887,7 +1892,8 @@ export function beginElection(state) {
   return next;
 }
 
-export function openBallot(state) {
+export function openBallot(state, options = {}) {
+  assertHostAction(options);
   if (state.phase !== 'election_ballot') fail('Sandık şu anda açılamaz.');
   const next = clone(state);
   next.phase = 'election_capital';
@@ -1939,7 +1945,8 @@ function finalizeElection(next, method) {
   pushLog(next, `Seçim gecesi: ${winner.name} sandıktan ${election.titles[winnerId]} unvanıyla çıktı.`, 'good');
 }
 
-export function advanceFromCapital(state) {
+export function advanceFromCapital(state, options = {}) {
+  assertHostAction(options);
   if (state.phase !== 'election_capital') fail('Siyasi Sermaye ekranında değilsiniz.');
   const next = clone(state);
   if (next.election.outrightWinnerId) {
@@ -2161,6 +2168,18 @@ export function applyLobbyJoinRequest(state, { name, avatar, clientId = null } =
 
 export function canHostStartGame(room) {
   return !room?.code || room?.role === 'host';
+}
+
+/**
+ * Host-only akış adımlarında ikinci savunma hattı. `options` ya doğrudan oda
+ * meta nesnesi (`{ code, role }`) ya da `{ room, isHost }` olabilir; hiç
+ * verilmezse yerel/pass-and-play kabul edilir.
+ */
+function assertHostAction(options) {
+  if (!options || typeof options !== 'object') return;
+  if (options.isHost === false) fail('Bu adımı yalnızca oda sahibi (host) yürütebilir.');
+  const room = options.room ?? (options.code && options.role ? options : null);
+  if (room && !canHostStartGame(room)) fail('Bu adımı yalnızca oda sahibi (host) yürütebilir.');
 }
 
 export function canStartLobby(state) {
@@ -3621,6 +3640,24 @@ function evaluatePolicyTextRuleBased(clean, seatId) {
   };
 }
 
+export const AI_POLICY_FALLBACK_REASON =
+  'AI değerlendirmesi alınamadı (zaman aşımı veya bağlantı hatası); kural tabanlı motor kullanıldı.';
+
+function shouldFlagAiFallback(aiHook) {
+  if (!aiHook) return false;
+  return aiHook.configured !== false && aiHook.isConfigured !== false;
+}
+
+function evaluatePolicyTextRuleBasedWithFallback(clean, seatId, aiHook, fallback) {
+  const evaluated = evaluatePolicyTextRuleBased(clean, seatId);
+  if (!fallback) return evaluated;
+  return {
+    ...evaluated,
+    aiFallback: true,
+    fallbackReason: AI_POLICY_FALLBACK_REASON,
+  };
+}
+
 export function evaluatePolicyText(text, seatId, aiHook = null) {
   const clean = validatePolicyText(text);
   if (aiHook !== null && aiHook !== undefined) {
@@ -3634,6 +3671,7 @@ export function evaluatePolicyText(text, seatId, aiHook = null) {
     if (result && typeof result.then !== 'function') {
       const normalized = normalizePolicyAiResult(result);
       if (normalized) return normalized;
+      return evaluatePolicyTextRuleBasedWithFallback(clean, seatId, aiHook, shouldFlagAiFallback(aiHook));
     }
   }
   return evaluatePolicyTextRuleBased(clean, seatId);
@@ -3641,7 +3679,9 @@ export function evaluatePolicyText(text, seatId, aiHook = null) {
 
 /**
  * Async AI hook: Edge Function çağrısı başarısız olur, zaman aşımına uğrar veya
- * geçersiz JSON dönerse sessizce deterministik kural motoruna düşer.
+ * geçersiz JSON dönerse deterministik kural motoruna düşer ve sonuca açık bir
+ * `aiFallback` işareti ekler; kullanıcı arayüzü bu işareti uyarı/rozet olarak
+ * gösterir.
  */
 export async function evaluatePolicyTextAsync(text, seatId, aiHook = null, context = {}) {
   const clean = validatePolicyText(text);
@@ -3652,8 +3692,9 @@ export async function evaluatePolicyTextAsync(text, seatId, aiHook = null, conte
       const normalized = normalizePolicyAiResult(result);
       if (normalized) return normalized;
     } catch {
-      // Sessizce deterministik/kural tabanlı motora düş.
+      // Aşağıda kural motoruna düşerken fallback işareti eklenir.
     }
+    return evaluatePolicyTextRuleBasedWithFallback(clean, seatId, aiHook, shouldFlagAiFallback(aiHook));
   }
   return evaluatePolicyTextRuleBased(clean, seatId);
 }
@@ -3691,17 +3732,52 @@ export async function evaluatePolicyPackageAsync(texts, seatId, aiHook = null, c
           loyaltyDelta: 0,
           note: normalized.note,
           packageAggregate: true,
+          neutral: true,
         };
         return cleaned.map((_, index) => (index === 0 ? normalized : { ...neutral }));
       }
     } catch {
-      // Sessizce kural motoruna düş.
+      // Aşağıda kural motoruna düşerken fallback işareti eklenir.
     }
+    const shouldFlag = shouldFlagAiFallback(aiHook);
+    return cleaned.map((item) => evaluatePolicyTextRuleBasedWithFallback(item, seatId, aiHook, shouldFlag));
   }
   return cleaned.map((item) => evaluatePolicyTextRuleBased(item, seatId));
 }
 
-function applyPolicyTextSubmission(state, actorId, clean, evaluated) {
+function storedPolicyEvaluation(entry) {
+  return {
+    engine: entry.engine,
+    effects: entry.effects ?? {},
+    baraj: entry.baraj ?? 0,
+    capital: entry.capital ?? 0,
+    diligenceDelta: entry.diligenceDelta ?? 0,
+    publicSupportDelta: entry.publicSupportDelta ?? 0,
+    loyaltyDelta: entry.loyaltyDelta ?? 0,
+    note: entry.note,
+    ...(entry.aiFallback ? { aiFallback: true, fallbackReason: entry.fallbackReason ?? AI_POLICY_FALLBACK_REASON } : {}),
+    ...(entry.packageAggregate ? { packageAggregate: true, neutral: true } : {}),
+  };
+}
+
+function applyPolicyTextEvaluationToEntry(entry, evaluated) {
+  return {
+    ...entry,
+    engine: evaluated.engine,
+    effects: evaluated.effects ?? {},
+    baraj: evaluated.baraj ?? 0,
+    capital: evaluated.capital ?? 0,
+    diligenceDelta: evaluated.diligenceDelta ?? 0,
+    publicSupportDelta: evaluated.publicSupportDelta ?? 0,
+    loyaltyDelta: evaluated.loyaltyDelta ?? 0,
+    note: evaluated.note,
+    evaluationLocked: true,
+    ...(evaluated.aiFallback ? { aiFallback: true, fallbackReason: evaluated.fallbackReason ?? AI_POLICY_FALLBACK_REASON } : {}),
+    ...(evaluated.packageAggregate ? { packageAggregate: true, neutral: Boolean(evaluated.neutral ?? true) } : {}),
+  };
+}
+
+function applyPolicyTextSubmission(state, actorId, clean, evaluated, { evaluationLocked = false } = {}) {
   const next = clone(state);
   const q = ensureQuarterSession(next);
   if (q.resolved) fail('Bu çeyrek zaten çözümlendi; sonraki çeyreğe geç.');
@@ -3723,6 +3799,9 @@ function applyPolicyTextSubmission(state, actorId, clean, evaluated) {
     publicSupportDelta: evaluated.publicSupportDelta,
     loyaltyDelta: evaluated.loyaltyDelta ?? 0,
     note: evaluated.note,
+    evaluationLocked: Boolean(evaluationLocked),
+    ...(evaluated.aiFallback ? { aiFallback: true, fallbackReason: evaluated.fallbackReason ?? AI_POLICY_FALLBACK_REASON } : {}),
+    ...(evaluated.packageAggregate ? { packageAggregate: true, neutral: Boolean(evaluated.neutral ?? true) } : {}),
   });
   ensureFogOfWar(next);
   recordHiddenChoice(next, {
@@ -3762,7 +3841,7 @@ export function submitPolicyText(state, actorId, text, { aiHook = null } = {}) {
   const clean = validatePolicyText(text);
   const seatId = player.primarySeatId ?? player.seatIds[0];
   const evaluated = evaluatePolicyText(clean, seatId, aiHook);
-  return applyPolicyTextSubmission(state, actorId, clean, evaluated);
+  return applyPolicyTextSubmission(state, actorId, clean, evaluated, { evaluationLocked: Boolean(aiHook) });
 }
 
 export async function submitPolicyTextAsync(state, actorId, text, { aiHook = null } = {}) {
@@ -3782,7 +3861,7 @@ export async function submitPolicyTextAsync(state, actorId, text, { aiHook = nul
     microPolicySummary: summarizeMicroPolicies(state, seatId),
     kind: 'policy_submit',
   });
-  return applyPolicyTextSubmission(state, actorId, clean, evaluated);
+  return applyPolicyTextSubmission(state, actorId, clean, evaluated, { evaluationLocked: Boolean(aiHook) });
 }
 
 function runQuarterResolution(state, { aiHook = null, precomputed = null } = {}) {
@@ -3816,9 +3895,12 @@ function runQuarterResolution(state, { aiHook = null, precomputed = null } = {})
   for (const [playerId, entries] of Object.entries(q.policyTexts || {})) {
     const player = getPlayer(next, playerId);
     if (!player) continue;
-    for (const [index, entry] of (entries || []).entries()) {
+    const list = Array.isArray(entries) ? entries : [];
+    for (const [index, entry] of list.entries()) {
       const seatId = entry.seatId ?? player.primarySeatId ?? player.seatIds?.[0];
       const evaluated = precomputed?.get(`${playerId}:${index}`) ?? evaluatePolicyText(entry.text, seatId, aiHook);
+      // Kayıt notu ile gerçek çeyrek sonucu aynı değerlendirmeden gelsin.
+      list[index] = applyPolicyTextEvaluationToEntry(entry, evaluated);
       addEffect(evaluated.effects, 1);
       totalBaraj += evaluated.baraj ?? 0;
       if (evaluated.capital) player.politicalCapital = Math.max(0, player.politicalCapital + evaluated.capital);
@@ -3830,6 +3912,7 @@ function runQuarterResolution(state, { aiHook = null, precomputed = null } = {})
         metrics.diligence = clampPercent(metrics.diligence + evaluated.diligenceDelta);
       }
       if (evaluated.loyaltyDelta) adjustLoyalty(next, seatId, evaluated.loyaltyDelta, 'Politika yazısı etkisi');
+      const neutral = Boolean(evaluated.packageAggregate || evaluated.neutral);
       policyDetails.push({
         playerId,
         seatId,
@@ -3837,6 +3920,9 @@ function runQuarterResolution(state, { aiHook = null, precomputed = null } = {})
         effects: evaluated.effects,
         baraj: evaluated.baraj,
         note: evaluated.packageAggregate ? null : evaluated.note,
+        neutral,
+        aiFallback: Boolean(evaluated.aiFallback),
+        fallbackReason: evaluated.aiFallback ? (evaluated.fallbackReason ?? AI_POLICY_FALLBACK_REASON) : null,
       });
     }
   }
@@ -3845,11 +3931,20 @@ function runQuarterResolution(state, { aiHook = null, precomputed = null } = {})
   applyVoterGroupDelta(next, computeVoterGroupDelta({ effects: totalEffects, baraj: roundedBaraj, aligned: false, tags: ['quarter'] }), `${q.quarter}. çeyrek kararları`);
   refreshMinisterMetrics(next);
   q.resolved = true;
+  const neutralPolicyCount = policyDetails.filter((item) => item.neutral).length;
+  const evaluatedPolicyTextCount = policyDetails.length - neutralPolicyCount;
+  const aiEvaluationCount = policyDetails.filter((item) => item.engine === 'ai-hook' && !item.neutral).length;
+  const fallbackCount = policyDetails.filter((item) => item.aiFallback).length;
   const result = {
     year: q.year,
     quarter: q.quarter,
     decisionCount: QUARTER_DECISION_COUNT,
     policyTextCount: policyDetails.length,
+    evaluatedPolicyTextCount,
+    aiEvaluationCount,
+    packageNeutralCount: neutralPolicyCount,
+    aiFallback: fallbackCount > 0,
+    fallbackCount,
     totalEffects: Object.fromEntries(Object.entries(totalEffects).map(([k, v]) => [k, roundIndicator(k, v)])),
     baraj: roundedBaraj,
     engines: [...new Set(policyDetails.map((p) => p.engine))],
@@ -3890,20 +3985,39 @@ export async function resolveQuarterAsync(state, { aiHook = null } = {}) {
       if (!player) return;
       const list = Array.isArray(entries) ? entries : [];
       if (!list.length) return;
-      const baseSeatId = list[0].seatId ?? player.primarySeatId ?? player.seatIds?.[0];
+
+      // Submit sırasında değerlendirilmiş kayıtlar tek kaynaktır: çözümlemede
+      // ikinci kez AI çağrısı yapılmaz, kayıttaki sonuç aynen uygulanır.
+      const lockedIndices = [];
+      const unlockedIndices = [];
+      list.forEach((entry, index) => {
+        if (entry?.evaluationLocked === true) lockedIndices.push(index);
+        else unlockedIndices.push(index);
+      });
+      for (const index of lockedIndices) {
+        precomputed.set(`${playerId}:${index}`, storedPolicyEvaluation(list[index]));
+      }
+      if (!unlockedIndices.length) return;
+
+      const firstUnlocked = list[unlockedIndices[0]];
+      const baseSeatId = firstUnlocked.seatId ?? player.primarySeatId ?? player.seatIds?.[0];
       const texts = list.map((entry) => String(entry.text ?? ''));
       if (aiHook.packageMode) {
-        const evaluatedList = await evaluatePolicyPackageAsync(texts, baseSeatId, aiHook, {
+        const unlockedTexts = unlockedIndices.map((index) => String(list[index].text ?? ''));
+        const evaluatedList = await evaluatePolicyPackageAsync(unlockedTexts, baseSeatId, aiHook, {
           playerId,
           playerName: player.name,
           seatTitle: SEAT_MAP[baseSeatId]?.title ?? baseSeatId,
           microPolicySummary: summarizeMicroPolicies(state, baseSeatId),
           kind: 'quarter_package',
         });
-        evaluatedList.forEach((evaluated, index) => precomputed.set(`${playerId}:${index}`, evaluated));
+        unlockedIndices.forEach((entryIndex, evalIndex) => {
+          precomputed.set(`${playerId}:${entryIndex}`, evaluatedList[evalIndex]);
+        });
       } else {
         await Promise.all(
-          list.map(async (entry, index) => {
+          unlockedIndices.map(async (entryIndex) => {
+            const entry = list[entryIndex];
             const seatId = entry.seatId ?? player.primarySeatId ?? player.seatIds?.[0];
             const evaluated = await evaluatePolicyTextAsync(entry.text, seatId, aiHook, {
               texts,
@@ -3913,7 +4027,7 @@ export async function resolveQuarterAsync(state, { aiHook = null } = {}) {
               microPolicySummary: summarizeMicroPolicies(state, seatId),
               kind: 'quarter_policy',
             });
-            precomputed.set(`${playerId}:${index}`, evaluated);
+            precomputed.set(`${playerId}:${entryIndex}`, evaluated);
           }),
         );
       }

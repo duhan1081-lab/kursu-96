@@ -2514,3 +2514,157 @@ describe('Mikro politikalar (Democracy 4 tarzı)', () => {
   });
 });
 
+
+describe('Sunucu/oda yetkisi ve yıl geçişi dengelemesi', () => {
+  it('host-only akış adımları misafir odada reddedilir, hostta faz kontrolüne geçer', () => {
+    const guest = { code: '123456', role: 'guest' };
+    const host = { code: '123456', role: 'host' };
+    const state = makeGame('de', 6);
+    const guestSteps = [
+      () => proceedToInterview(state, { room: guest }),
+      () => publishNewspaper(state, { room: guest }),
+      () => advanceFromNewspaper(state, { room: guest }),
+      () => openBallot(state, { room: guest }),
+      () => advanceFromCapital(state, { room: guest }),
+    ];
+    for (const run of guestSteps) {
+      expect(run).toThrow(/oda sahibi/);
+    }
+    expect(() => proceedToInterview(state, { room: host })).toThrow(/meclis oylaması/);
+    expect(() => publishNewspaper(state, { room: host })).toThrow(/röportaj/);
+    expect(() => advanceFromNewspaper(state, { room: host })).toThrow(/gazete/);
+    expect(() => openBallot(state, { room: host })).toThrow(/Sandık/);
+    expect(() => advanceFromCapital(state, { room: host })).toThrow(/Siyasi Sermaye/);
+  });
+
+  it('yeni yıla geçerken biriken darbe/muhtıra basıncı sıfırlanır', () => {
+    let state = makeGame('de', 6);
+    state.phase = 'newspaper';
+    state.year = 1;
+    state.termYears = 5;
+    state.coupPressure = { president: 4, treasury: 3, trade: 2, interior: 1, foreign: 4, education: 2 };
+    const next = advanceFromNewspaper(state);
+    expect(next.year).toBe(2);
+    expect(next.coupPressure).toEqual({ president: 0, treasury: 0, trade: 0, interior: 0, foreign: 0, education: 0 });
+  });
+
+  it('maskelenmiş görünümde maskedFor alanı başka bakanlığın mikro politikasını açmaz', () => {
+    let state = makeGame('de', 6);
+    const treasuryId = state.seats.treasury;
+    const tradeId = state.seats.trade;
+    state = setMicroPolicy(state, treasuryId, 'treasury', 'tax_rate', 'high');
+    state.maskedFor = tradeId;
+    const tradeView = getMicroPoliciesView(state, tradeId);
+    expect(tradeView.treasury.visible).toBe(false);
+    expect(tradeView.treasury.policies.find((p) => p.id === 'tax_rate').selectedOptionId).toBeNull();
+    expect(tradeView.trade.visible).toBe(true);
+    const godView = getMicroPoliciesView(state, null);
+    expect(godView.treasury.visible).toBe(true);
+    expect(godView.treasury.policies.find((p) => p.id === 'tax_rate').selectedOptionId).toBe('high');
+  });
+});
+
+describe('AI politika değerlendirmesi tek kaynak ve fallback', () => {
+  it('submit sırasında değerlendirilen metinler çeyrek çözümlemesinde ikinci kez AI çağrısı almaz', async () => {
+    let state = makeGame('de', 6);
+    for (const def of QUARTER_DECISION_DEFS) {
+      const actorId = state.seats[def.seatId];
+      state = submitQuarterDecision(state, actorId, def.id, def.options[0].id);
+    }
+    const writers = [...new Set(Object.values(state.seats))];
+    const calls = [];
+    const aiHook = async (ctx) => {
+      calls.push(ctx);
+      return {
+        effects: { inflation: -0.2, gdp: 0.1, budget: 0.1, publicSupport: 0.2, loyalty: 0, diligence: 2 },
+        note: `AI not ${ctx.texts.length}`,
+      };
+    };
+    aiHook.packageMode = true;
+    aiHook.configured = true;
+    for (const writerId of writers) {
+      for (let slot = 0; slot < POLICY_TEXT_SLOTS; slot += 1) {
+        state = await submitPolicyTextAsync(state, writerId, `Enflasyon ve bütçe disiplini programı ${slot + 1}.`, { aiHook });
+      }
+    }
+    const callsAtSubmit = calls.length;
+    expect(callsAtSubmit).toBe(writers.length * POLICY_TEXT_SLOTS);
+    for (const writerId of writers) {
+      const entries = state.quarterSession.policyTexts[writerId];
+      expect(entries.every((entry) => entry.evaluationLocked === true)).toBe(true);
+    }
+
+    const resolved = await resolveQuarterAsync(state, { aiHook });
+    expect(calls.length).toBe(callsAtSubmit); // çözümlemede ek çağrı yok
+    const resolution = resolved.quarterSession.lastResolution;
+    expect(resolution.engines).toEqual(['ai-hook']);
+    expect(resolution.policyTextCount).toBe(18);
+    expect(resolution.evaluatedPolicyTextCount).toBe(18);
+    expect(resolution.packageNeutralCount).toBe(0);
+    expect(resolution.policyNotes).toHaveLength(18);
+    const firstWriter = writers[0];
+    const firstEntry = resolved.quarterSession.policyTexts[firstWriter][0];
+    expect(resolution.policyNotes.some((row) => row.playerId === firstWriter && row.note === firstEntry.note)).toBe(true);
+  });
+
+  it('paket modunda nötr kayıtlar AI çağrısı sayısına eklenmez', async () => {
+    const complete = satisfyQuarter(makeGame('de', 6));
+    let calls = 0;
+    const aiHook = async (ctx) => {
+      calls += 1;
+      return {
+        effects: { inflation: -0.3, gdp: 0.2, budget: 0.4, publicSupport: 0.5, loyalty: 2, diligence: 5 },
+        sentence: `Paket ${ctx.seatId}`,
+      };
+    };
+    aiHook.packageMode = true;
+    const resolved = await resolveQuarterAsync(complete, { aiHook });
+    const resolution = resolved.quarterSession.lastResolution;
+    expect(calls).toBe(6);
+    expect(resolution.policyTextCount).toBe(18);
+    expect(resolution.evaluatedPolicyTextCount).toBe(6);
+    expect(resolution.aiEvaluationCount).toBe(6);
+    expect(resolution.packageNeutralCount).toBe(12);
+    const entries = Object.values(resolved.quarterSession.policyTexts).flat();
+    expect(entries.filter((entry) => entry.neutral === true)).toHaveLength(12);
+  });
+
+  it('AI hatasında kayıt ve çözüm sonucu açık fallback işareti taşır; yapılandırılmamış hook uyarı üretmez', async () => {
+    const failing = async () => {
+      throw new Error('timeout');
+    };
+    failing.packageMode = true;
+    failing.configured = true;
+    const fresh = makeGame('de', 6);
+    const treasuryId = fresh.seats.treasury;
+    const submitted = await submitPolicyTextAsync(
+      fresh,
+      treasuryId,
+      'Enflasyonu düşürmek için sıkı para politikası uygulayacağız.',
+      { aiHook: failing },
+    );
+    const entry = submitted.quarterSession.policyTexts[treasuryId][0];
+    expect(entry.engine).toBe('rule-based');
+    expect(entry.aiFallback).toBe(true);
+    expect(entry.fallbackReason).toContain('AI değerlendirmesi alınamadı');
+
+    const resolved = await resolveQuarterAsync(satisfyQuarter(makeGame('de', 6)), { aiHook: failing });
+    const resolution = resolved.quarterSession.lastResolution;
+    expect(resolution.aiFallback).toBe(true);
+    expect(resolution.fallbackCount).toBe(18);
+    expect(resolution.engines).toEqual(['rule-based']);
+
+    const unconfigured = async () => null;
+    unconfigured.configured = false;
+    const plainGame = makeGame('de', 6);
+    const plain = await submitPolicyTextAsync(
+      plainGame,
+      plainGame.seats.trade,
+      'İhracatı artıracak yeni pazar stratejisi izleyeceğiz.',
+      { aiHook: unconfigured },
+    );
+    const plainEntry = Object.values(plain.quarterSession.policyTexts).flat()[0];
+    expect(plainEntry.engine).toBe('rule-based');
+    expect(plainEntry.aiFallback).toBeUndefined();
+  });
+});

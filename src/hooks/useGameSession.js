@@ -24,6 +24,12 @@ import {
 
 const GAME_KEY = 'kursu96:game:v1';
 const SETUP_KEY = 'kursu96:setup:v1';
+export const STALE_ASYNC_STATE_MESSAGE = 'Oyun durumu bu sırada güncellendi; işlem yeniden denenmeli.';
+
+/** Async işlem başladıktan sonra state başka bir commit/state_sync ile değişti mi? */
+export function isAsyncResultStale(baseState, latestState) {
+  return Boolean(baseState && latestState && baseState !== latestState);
+}
 
 function readJson(key) {
   try {
@@ -265,6 +271,12 @@ export default function useGameSession() {
       try {
         const next = await fn(current);
         if (!next) return null;
+        if (isAsyncResultStale(current, gameRef.current)) {
+          // Await sırasında gelen state_sync veya başka bir aksiyon daha yeni state üretti;
+          // eski taban üzerinden hesaplanan sonucu ezmeden iptal et.
+          setError(STALE_ASYNC_STATE_MESSAGE);
+          return null;
+        }
         commit(next);
         setError('');
         return next;

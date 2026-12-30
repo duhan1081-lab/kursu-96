@@ -507,5 +507,7 @@ export function createPolicyAiHook(baseContext = {}) {
     });
   };
   hook.packageMode = true;
+  // AI yedeklemesi uyarısı yalnızca Edge yapılandırılmışken ve yanıt alınamadığında gösterilir.
+  hook.configured = isPolicyAiConfigured();
   return hook;
 }

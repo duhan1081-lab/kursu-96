@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
-import { ArrowRight, Check, Gavel, ShieldCheck, Sparkles, Tv, Vote } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, ArrowRight, Check, Gavel, ShieldCheck, Sparkles, Tv, Vote } from 'lucide-react';
 import { COUNTRY_MAP } from '../../data/countries';
 import { INDICATORS, formatIndicatorValue } from '../../data/indicators';
 import { SEATS, SEAT_MAP, describeSeatList } from '../../data/seats';
@@ -663,6 +663,14 @@ function QuarterPanel({
                     {entry.text.length > 120 ? '…' : ''}
                   </span>
                   <span className="block text-paper/35">{entry.engine === 'ai-hook' ? 'AI değerlendirmesi' : 'Kural tabanlı değerlendirme'} • {entry.note}</span>
+                  {entry.aiFallback && (
+                    <span
+                      role="status"
+                      className="mt-1 block border-l-2 border-[#ffcc80] pl-1.5 font-crt text-[11px] leading-snug text-[#ffcc80]"
+                    >
+                      AI uyarısı: {entry.fallbackReason || 'AI değerlendirmesi alınamadı; kural tabanlı motor kullanıldı.'}
+                    </span>
+                  )}
                 </div>
               ))}
             </div>
@@ -676,10 +684,22 @@ function QuarterPanel({
               <div className="mt-1.5 border border-teal/40 bg-teal/10 px-2 py-1.5 font-crt text-[12px] leading-snug text-paper/75">
                 <strong className="text-[#9bd493]">{resolution.quarter}. çeyrek çözümlendi.</strong> {resolution.decisionCount} karar +{' '}
                 {resolution.policyTextCount} politika metni uygulandı.
+                {resolution.packageNeutralCount > 0 && (
+                  <span className="block text-paper/50">
+                    AI değerlendirmesi: {resolution.aiEvaluationCount ?? resolution.evaluatedPolicyTextCount ?? 0} kayıt •{' '}
+                    {resolution.packageNeutralCount} paket kaydı nötr (ek etki yok)
+                  </span>
+                )}
                 <span className="block text-paper/50">
                   Baraj {resolution.baraj > 0 ? '+' : ''}
                   {resolution.baraj} • Motor: {(resolution.engines || []).join(', ') || 'kural tabanlı'}
                 </span>
+                {resolution.aiFallback && (
+                  <span role="alert" className="mt-1 block border-l-2 border-[#ffcc80] pl-1.5 text-[#ffcc80]">
+                    AI uyarısı: AI değerlendirmesi alınamadı; {resolution.fallbackCount ?? resolution.policyTextCount} politika kaydı için
+                    kural tabanlı motor kullanıldı.
+                  </span>
+                )}
                 {(resolution.policyNotes || []).length > 0 && (
                   <span className="mt-1 block border-l-2 border-gold/50 pl-1.5 text-paper/60">
                     AI notu: {resolution.policyNotes[0].note}
@@ -775,7 +795,39 @@ export default function ParliamentScene({
   }, [game.phase, game.year]);
   const annualView = useMemo(() => getAnnualDecisionView(game, viewActorId), [game, viewActorId]);
   const microView = useMemo(() => getMicroPoliciesView(game, viewActorId), [game, viewActorId]);
-  const [microFeedback, setMicroFeedback] = useState('');
+  const [microFeedback, setMicroFeedback] = useState(null);
+  const microFeedbackTimerRef = useRef(null);
+  useEffect(() => () => {
+    if (microFeedbackTimerRef.current) {
+      window.clearTimeout(microFeedbackTimerRef.current);
+      microFeedbackTimerRef.current = null;
+    }
+  }, []);
+  const showMicroFeedback = (type, message) => {
+    if (microFeedbackTimerRef.current) {
+      window.clearTimeout(microFeedbackTimerRef.current);
+      microFeedbackTimerRef.current = null;
+    }
+    setMicroFeedback({ type, message });
+    microFeedbackTimerRef.current = window.setTimeout(() => {
+      setMicroFeedback(null);
+      microFeedbackTimerRef.current = null;
+    }, 2200);
+  };
+  const handleMicroPolicyClick = async (seatId, policyId, optionId, visible) => {
+    if (!visible) return;
+    try {
+      const result = await onMicroPolicy?.(seatId, policyId, optionId, effectiveActorId);
+      if (result === null || result === undefined || result === false) {
+        showMicroFeedback('error', 'Mikro politika ayarı kaydedilemedi. Lütfen tekrar deneyin.');
+        return;
+      }
+      showMicroFeedback('success', 'Gizli mikro politika ayarı kaydedildi (yıl sonu açılır).');
+    } catch (err) {
+      const detail = err?.message ? ` (${err.message})` : '';
+      showMicroFeedback('error', `Mikro politika ayarı kaydedilemedi${detail}. Lütfen tekrar deneyin.`);
+    }
+  };
   const annualPendingCards = annualView.myPendingCards ?? [];
   const annualDecidedCards = annualView.myDecidedCards ?? [];
   const annualCabinetStatus = annualView.cabinetStatus ?? [];
@@ -981,7 +1033,19 @@ export default function ParliamentScene({
                   Her bakan yalnızca kendi kurum ayarlarını değiştirir. Diğer bakanlıkların ayarları kilitli/gizlidir; değişiklikler yıl sonu raporuna kadar maskelenir.
                 </p>
               </div>
-              {microFeedback ? <div className="border-2 border-teal/40 bg-teal/10 px-2.5 py-2 font-crt text-sm text-teal">{microFeedback}</div> : null}
+              {microFeedback ? (
+                <div
+                  role={microFeedback.type === 'error' ? 'alert' : 'status'}
+                  className={`border-2 px-2.5 py-2 font-crt text-sm ${
+                    microFeedback.type === 'error'
+                      ? 'border-brick/50 bg-brick/10 text-brick'
+                      : 'border-teal/40 bg-teal/10 text-teal'
+                  }`}
+                >
+                  {microFeedback.type === 'error' && <AlertTriangle size={13} className="mr-1 inline" aria-hidden="true" />}
+                  {microFeedback.message}
+                </div>
+              ) : null}
             </div>
             <div className="mt-3 grid gap-2.5 lg:grid-cols-2">
               {['treasury','trade','interior','foreign','education'].map((seatId) => {
@@ -1008,10 +1072,7 @@ export default function ParliamentScene({
                               type="button"
                               disabled={!visible}
                               onClick={() => {
-                                if (!visible) return;
-                                onMicroPolicy?.(seatId, policy.id, opt.id);
-                                setMicroFeedback('Gizli mikro politika ayarı kaydedildi (yıl sonu açılır).');
-                                window.setTimeout(() => setMicroFeedback(''), 2200);
+                                void handleMicroPolicyClick(seatId, policy.id, opt.id, visible);
                               }}
                               className={`border px-2 py-0.5 font-crt text-sm ${policy.selectedOptionId === opt.id ? 'border-teal bg-teal/10 text-teal' : 'border-ink/20 bg-white/60 text-ink/60 hover:bg-white'}`}
                             >
