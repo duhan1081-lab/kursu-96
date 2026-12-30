@@ -6,6 +6,7 @@ import { decline, locative } from '../../utils/turkish';
 import Flag from '../ui/Flag';
 import PixelAvatar from '../ui/PixelAvatar';
 import Ticker from '../ui/Ticker';
+import PeriodSummary from '../ui/PeriodSummary';
 
 const STEPS = [
   { key: 'election_ballot', label: 'Sandık Açılışı', short: 'Sandık' },
@@ -903,6 +904,8 @@ function HeadlineView({ game, onRestart, onNewGame }) {
           </div>
         </article>
       </div>
+
+      <PeriodSummary game={game} />
 
       {/* Alt butonlar */}
       <div className="mx-auto mt-5 flex w-full max-w-[1140px] flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">

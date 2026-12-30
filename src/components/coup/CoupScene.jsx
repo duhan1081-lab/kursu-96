@@ -2,6 +2,7 @@ import { AlertTriangle, Landmark, ShieldAlert } from 'lucide-react';
 import { SEAT_MAP } from '../../data/seats';
 import { getPlayer } from '../../game/engine';
 import PixelAvatar from '../ui/PixelAvatar';
+import PeriodSummary from '../ui/PeriodSummary';
 
 export default function CoupScene({ game, localPlayerId = null, onCountermove }) {
   const coup = game.coup;
@@ -92,6 +93,7 @@ export default function CoupScene({ game, localPlayerId = null, onCountermove })
             </aside>
           </div>
 
+          <PeriodSummary game={game} />
           <div className="mt-4 flex items-center justify-between gap-2 border-t border-paper/10 pt-3 font-crt text-sm leading-none text-paper/45">
             <span className="inline-flex items-center gap-1.5">
               <Landmark size={12} aria-hidden="true" /> {game.year}. yıl • İktidar Barajı {Math.round(game.powerThreshold)}/100
