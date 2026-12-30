@@ -182,7 +182,7 @@ export default function AiAdvisorModal({ open, onClose, game, initialTab = 'poli
       open={open}
       onClose={onClose}
       title="AI Danışman"
-      kicker="Kulis Odası • Opsiyonel AI Edge Entegrasyonu"
+      kicker={`Kulis Odas? ? ${aiStatus().modeLabel || 'Yerel mod'}`}
       wide
       footer={
         <div className="flex flex-col gap-1.5 text-[11px] leading-snug text-ink/65 sm:flex-row sm:items-center sm:justify-between">
