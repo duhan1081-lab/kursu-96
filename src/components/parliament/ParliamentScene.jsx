@@ -366,13 +366,14 @@ function VoteTally({ game, showRemaining = true }) {
 
 function MinisterMetricsPanel({ game }) {
   const rows = getMinisterMetricRows(game);
+  const riskCount = rows.filter((r) => r.coupRisk).length;
   return (
-    <div className="mx-auto mb-2.5 w-full max-w-4xl border-2 border-paper/15 bg-[#120e0b]/90 px-3 py-2">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="font-pixel text-[7px] uppercase tracking-wider text-paper/55">Bakan Metrikleri</span>
-        <span className="font-crt text-[12px] leading-none text-paper/40">Sadakat • Halk Desteği • Çalışkanlık</span>
-      </div>
-      <div className="mt-1.5 grid gap-1 sm:grid-cols-2 lg:grid-cols-3">
+    <details className="mx-auto mb-2.5 w-full max-w-4xl border-2 border-paper/15 bg-[#120e0b]/90 px-3 py-2">
+      <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-2 [&::-webkit-details-marker]:hidden">
+        <span className="font-pixel text-[7px] uppercase tracking-wider text-paper/55">Bakan Metrikleri {riskCount > 0 ? `• ${riskCount} risk` : ''}</span>
+        <span className="font-crt text-[12px] leading-none text-paper/40">Sadakat • Halk Desteği • Çalışkanlık (aç/kapat)</span>
+      </summary>
+      <div className="mt-2 grid gap-1 sm:grid-cols-2 lg:grid-cols-3">
         {rows.map((row) => (
           <div
             key={row.seatId}
@@ -389,7 +390,7 @@ function MinisterMetricsPanel({ game }) {
           </div>
         ))}
       </div>
-    </div>
+    </details>
   );
 }
 
@@ -563,7 +564,7 @@ function QuarterPanel({
       <div className="mt-2 border-2 border-paper/10 bg-black/15 p-2">
         <div className="flex flex-wrap items-center justify-between gap-1.5">
           <span className="font-pixel text-[7px] uppercase tracking-wider text-paper/55">Senin Karar Kartların</span>
-          <span className="font-crt text-[11px] leading-none text-paper/40">Yalnızca kendi koltukların görünür • diğer bakanların kartları gizli</span>
+          <span className="font-crt text-[11px] leading-none text-paper/40">Sadece senin koltukların</span>
         </div>
         {myCards.length > 0 ? (
           <div className="mt-1.5 grid gap-1.5 md:grid-cols-2">
@@ -608,11 +609,11 @@ function QuarterPanel({
         )}
       </div>
 
-      <div className="mt-2 border-2 border-paper/10 bg-black/15 px-2 py-1.5">
-        <div className="flex flex-wrap items-center justify-between gap-1.5">
-          <span className="font-pixel text-[7px] uppercase tracking-wider text-paper/55">Kabine Karar Durumu</span>
-          <span className="font-crt text-[11px] leading-none text-paper/40">Yalnızca durum görünür • seçimler yıl sonunda açıklanır</span>
-        </div>
+      <details className="mt-2 border-2 border-paper/10 bg-black/15 px-2 py-1.5">
+        <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-1.5 [&::-webkit-details-marker]:hidden">
+          <span className="font-pixel text-[7px] uppercase tracking-wider text-paper/55">Kabine Karar Durumu ({cabinetStatus.filter((r) => r.status === 'done').length}/{cabinetStatus.length})</span>
+          <span className="font-crt text-[11px] leading-none text-paper/40">aç/kapat</span>
+        </summary>
         <div className="mt-1.5 grid gap-1 sm:grid-cols-2 lg:grid-cols-3">
           {cabinetStatus.map((row) => {
             const own = mySeatIds.has(row.seatId);
@@ -636,7 +637,7 @@ function QuarterPanel({
             );
           })}
         </div>
-      </div>
+      </details>
 
       <div className="mt-2 grid gap-2 border-t border-paper/10 pt-2 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
         <div>
@@ -644,7 +645,7 @@ function QuarterPanel({
             <span className="font-pixel text-[7px] uppercase tracking-wider text-paper/55">
               Politika Yazımı • {myPlayer?.name ?? 'Oyuncu'} ({myPolicyCount}/{POLICY_TEXT_SLOTS})
             </span>
-            <span className="font-crt text-[11px] leading-none text-paper/40">Supabase AI Edge (varsa) • yoksa deterministik kural motoru</span>
+            <span className="font-crt text-[11px] leading-none text-paper/40">AI varsa Edge, yoksa yerel motor</span>
           </div>
           <textarea
             value={policyText}
@@ -1086,29 +1087,31 @@ export default function ParliamentScene({
             </section>
           )}
           {/* Kurum & Mikro Politikalar */}
-          <section className="paper-panel p-3 sm:p-4" aria-label="Kurum ve mikro politikalar">
-            <div className="flex flex-wrap items-end justify-between gap-2 border-b-[3px] border-ink pb-3">
-              <div>
-                <div className="kicker">Democracy 4 Tarzı • Kurum & Mikro Politikalar</div>
-                <h2 className="mt-1 font-serif text-[24px] font-black leading-none sm:text-3xl">Bakanlık kurum ayarları</h2>
-                <p className="mt-1.5 max-w-2xl text-sm leading-snug text-ink/70">
-                  Her bakan yalnızca kendi kurum ayarlarını değiştirir. Diğer bakanlıkların ayarları kilitli/gizlidir; değişiklikler yıl sonu raporuna kadar maskelenir.
-                </p>
-              </div>
-              {microFeedback ? (
-                <div
-                  role={microFeedback.type === 'error' ? 'alert' : 'status'}
-                  className={`border-2 px-2.5 py-2 font-crt text-sm ${
-                    microFeedback.type === 'error'
-                      ? 'border-brick/50 bg-brick/10 text-brick'
-                      : 'border-teal/40 bg-teal/10 text-teal'
-                  }`}
-                >
-                  {microFeedback.type === 'error' && <AlertTriangle size={13} className="mr-1 inline" aria-hidden="true" />}
-                  {microFeedback.message}
+          <details className="paper-panel p-3 sm:p-4" aria-label="Kurum ve mikro politikalar">
+            <summary className="cursor-pointer list-none [&::-webkit-details-marker]:hidden">
+              <div className="flex flex-wrap items-end justify-between gap-2 border-b-[3px] border-ink pb-3">
+                <div>
+                  <div className="kicker">Democracy 4 Tarzı • Kurum & Mikro Politikalar</div>
+                  <h2 className="mt-1 font-serif text-[24px] font-black leading-none sm:text-3xl">Bakanlık kurum ayarları <span className="font-crt text-base font-normal text-ink/45">(aç/kapat)</span></h2>
+                  <p className="mt-1.5 max-w-2xl text-sm leading-snug text-ink/70">
+                    Sadece kendi bakanlığını düzenlersin; diğerleri yıl sonuna kadar gizli.
+                  </p>
                 </div>
-              ) : null}
-            </div>
+                {microFeedback ? (
+                  <div
+                    role={microFeedback.type === 'error' ? 'alert' : 'status'}
+                    className={`border-2 px-2.5 py-2 font-crt text-sm ${
+                      microFeedback.type === 'error'
+                        ? 'border-brick/50 bg-brick/10 text-brick'
+                        : 'border-teal/40 bg-teal/10 text-teal'
+                    }`}
+                  >
+                    {microFeedback.type === 'error' && <AlertTriangle size={13} className="mr-1 inline" aria-hidden="true" />}
+                    {microFeedback.message}
+                  </div>
+                ) : null}
+              </div>
+            </summary>
             <div className="mt-3 grid gap-2.5 lg:grid-cols-2">
               {['treasury','trade','interior','foreign','education'].map((seatId) => {
                 const seat = SEAT_MAP[seatId];
@@ -1149,7 +1152,7 @@ export default function ParliamentScene({
                 );
               })}
             </div>
-          </section>
+          </details>
 
           {game.phase === 'parliament_directive' && (
             <section className="paper-panel p-3 sm:p-4" aria-label="Cumhurbaşkanı direktifi seçimi">
