@@ -481,27 +481,39 @@ function QuarterPanel({
     <div className="mx-auto mb-2.5 w-full max-w-4xl border-2 border-paper/15 bg-[#120e0b]/95 px-3 py-2.5 text-paper">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-paper/10 pb-2">
 
-      {(qView?.theme || qView?.event || qView?.leakTeaser || qView?.myGoal) && (
+            {(qView?.theme || qView?.event || qView?.leakTeaser || qView?.myGoal) && (
         <div className="mb-2 flex flex-col gap-2 border border-paper/10 bg-black/25 p-2">
           <div className="flex flex-wrap items-center gap-2">
             {qView?.theme?.label && <span className="border border-gold/35 bg-gold/10 px-2 py-0.5 font-pixel text-[7px] uppercase tracking-wider text-gold">G?ndem: {qView?.theme?.label}</span>}
             {qView?.leakTeaser && <span className="font-crt text-sm text-paper/60">{qView.leakTeaser}</span>}
           </div>
-          {qView?.myGoal?.title && <div className="font-body text-[12px] text-paper/75">Ki?isel hedef: <span className="text-paper">{qView.myGoal.title}</span></div>}
-          {qView?.event?.card && !qView.event.chosenOptionId && (
+          {qView?.myGoal?.title && <div className="font-body text-[12px] text-paper/75">Ki?isel hedef: <span className="text-paper">{qView?.myGoal?.title}</span></div>}
+          {qView?.event?.card && !qView?.event?.chosenOptionId && (
             <div className="border border-brick/35 bg-brick/10 p-2">
               <p className="font-pixel text-[7px] uppercase tracking-wider text-brick">Olay Kart?: {qView.event.card.title}</p>
               <p className="mt-1 font-body text-[12px] text-paper/75">{qView.event.card.desc}</p>
               <div className="mt-2 flex flex-wrap gap-2">
-                {(qView?.event.card.options || []).map((opt) => (
+                {(qView.event.card.options || []).map((opt) => (
                   <button key={opt.id} type="button" onClick={() => onQuarterEvent?.(opt.id)} className="border-2 border-paper/25 bg-black/20 px-2 py-1 font-pixel text-[7px] uppercase tracking-wider text-paper hover:border-gold hover:text-gold">{opt.label}</button>
                 ))}
               </div>
             </div>
           )}
           {qView?.event?.chosenLabel && <div className="font-body text-[12px] text-paper/70">Olay yan?t?: <span className="text-paper">{qView.event.chosenLabel}</span></div>}
+          {qView?.guided && !qView?.resolved && <div className="font-body text-[12px] text-paper/65">?pucu: Risk etiketi y?ksek se?eneklerde baraj etkisi daha sert olabilir.</div>}
+          {qView?.resolution?.decisionBreakdown?.length > 0 && (
+            <div className="border border-paper/10 bg-black/20 p-2">
+              <p className="font-pixel text-[7px] uppercase tracking-wider text-gold">Karar D?k?m?</p>
+              <div className="mt-1 space-y-1">
+                {qView.resolution.decisionBreakdown.slice(0,6).map((row, i) => (
+                  <p key={row.stepId || i} className="font-body text-[11px] text-paper/75">{row.title}: <span className="text-paper">{row.label}</span></p>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
-      )}        <div className="flex flex-wrap items-center gap-2">
+      )}
+        <div className="flex flex-wrap items-center gap-2">
           <span className="font-pixel text-[7px] uppercase tracking-wider text-gold">?eyrek Kararlar? &amp; Politika Yaz?m?</span>
           <span className="border border-paper/20 bg-black/30 px-1.5 py-0.5 font-crt text-sm leading-none text-paper/70">
             {progress.quarter}/{QUARTERS_PER_YEAR}. çeyrek
