@@ -497,7 +497,7 @@ function QuarterPanel({
               <p className="mt-1 font-body text-[12px] text-paper/75">{qView.event.card.desc}</p>
               <div className="mt-2 flex flex-wrap gap-2">
                 {(qView.event.card.options || []).map((opt) => (
-                  <button key={opt.id} type="button" onClick={() => onQuarterEvent?.(opt.id)} className="border-2 border-paper/25 bg-black/20 px-2 py-1 font-pixel text-[7px] uppercase tracking-wider text-paper hover:border-gold hover:text-gold">{opt.label}</button>
+                  <button key={opt.id} type="button" onClick={() => onQuarterEvent?.(opt.id, effectiveActorId)} className="border-2 border-paper/25 bg-black/20 px-2 py-1 font-pixel text-[7px] uppercase tracking-wider text-paper hover:border-gold hover:text-gold">{opt.label}</button>
                 ))}
               </div>
             </div>
@@ -667,7 +667,7 @@ function QuarterPanel({
             <button
               type="button"
               disabled={!canWrite || submittingPolicy || policyText.trim().length === 0}
-              onClick={() => onSavePolicyDraft(policyText)}
+              onClick={() => onSavePolicyDraft(policyText, effectiveActorId)}
               className="btn-pixel !py-1.5 !text-[8px] disabled:cursor-not-allowed disabled:opacity-45"
             >
               Taslağı Kaydet

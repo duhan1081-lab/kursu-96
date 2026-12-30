@@ -304,15 +304,17 @@ export default function App() {
       return submitPolicyTextAsync(state, resolvedActor, text, { aiHook });
     });
   }, [applyAsync, online, actorId]);
-  const handleQuarterEvent = useCallback(
-    (optionId) => run(() => chooseQuarterEvent(game, activePlayerId, optionId)),
-    [activePlayerId, apply, game, run],
-  );
+  const handleQuarterEvent = useCallback((optionId, localActorId = null) => apply((state) => {
+    const resolvedActor = online ? actorId : localActorId;
+    if (!resolvedActor) return state;
+    return chooseQuarterEvent(state, resolvedActor, optionId);
+  }), [apply, online, actorId]);
 
-  const handleSavePolicyDraft = useCallback(
-    (text) => run(() => savePolicyDraft(game, activePlayerId, text)),
-    [activePlayerId, apply, game, run],
-  );
+  const handleSavePolicyDraft = useCallback((text, localActorId = null) => apply((state) => {
+    const resolvedActor = online ? actorId : localActorId;
+    if (!resolvedActor) return state;
+    return savePolicyDraft(state, resolvedActor, text);
+  }), [apply, online, actorId]);
 
   const handleResolveQuarter = useCallback(async () => {
     if (room?.code && room.role !== 'host') return null;
