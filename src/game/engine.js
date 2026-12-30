@@ -3186,6 +3186,14 @@ export function getPlayerVisibleState(state, viewerId = null) {
     };
     if (sanitizedQuarter.lastResolution) {
       sanitizedQuarter.lastResolution = filterResolutionNotes(sanitizedQuarter.lastResolution);
+      if (Array.isArray(sanitizedQuarter.lastResolution.decisionBreakdown)) {
+        const owner = (state?.players || []).find((pl) => pl.id === viewerId);
+        const viewerSeatsArr = owner?.seatIds || (owner?.primarySeatId ? [owner.primarySeatId] : []);
+        const viewerSeatsSet = new Set(viewerSeatsArr);
+        if (viewerSeatsSet.size > 0) {
+          sanitizedQuarter.lastResolution.decisionBreakdown = sanitizedQuarter.lastResolution.decisionBreakdown.filter((row) => viewerSeatsSet.has(row.seatId));
+        }
+      }
     }
     if (Array.isArray(sanitizedQuarter.resolvedQuarters)) {
       sanitizedQuarter.resolvedQuarters = sanitizedQuarter.resolvedQuarters.map(filterResolutionNotes);
@@ -3918,6 +3926,7 @@ function applyPolicyTextSubmission(state, actorId, clean, evaluated, { evaluatio
     ...(evaluated.aiFallback ? { aiFallback: true, fallbackReason: evaluated.fallbackReason ?? AI_POLICY_FALLBACK_REASON } : {}),
     ...(evaluated.packageAggregate ? { packageAggregate: true, neutral: Boolean(evaluated.neutral ?? true) } : {}),
   });
+  if (q.policyDrafts && q.policyDrafts[actorId] !== undefined) q.policyDrafts[actorId] = '';
   ensureFogOfWar(next);
   recordHiddenChoice(next, {
     source: 'policy_text',

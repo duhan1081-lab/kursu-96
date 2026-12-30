@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { AlertTriangle, ArrowRight, Landmark, Lightbulb, Quote, RefreshCw, Sparkles, Wallet } from 'lucide-react';
+import { AlertTriangle, ArrowRight, Landmark, Lightbulb, Newspaper, Quote, RefreshCw, Sparkles, Wallet } from 'lucide-react';
 import { COUNTRY_MAP } from '../../data/countries';
 import { INDICATORS, formatIndicatorValue } from '../../data/indicators';
 import { getPresident } from '../../game/engine';
-import { aiStatus, commentOnMinimumWage, proposePolicy } from '../../services/ai';
+import { aiStatus, commentOnMinimumWage, generateNewspaperHeadline, proposePolicy } from '../../services/ai';
 import Modal from './Modal';
 
 function SourceBadge({ result }) {
@@ -63,6 +63,12 @@ function PolicyResult({ result }) {
           </ul>
         </div>
       </div>
+      {result.riskComment && (
+        <div className="mt-3 border-l-4 border-gold bg-gold/10 px-3 py-2 text-[13px] leading-snug text-ink/85">
+          <span className="font-pixel text-[7px] uppercase tracking-wider text-[#7a5410]">Risk Yorumu</span>
+          <div className="mt-1">{result.riskComment}</div>
+        </div>
+      )}
       {result.flavor && (
         <div className="mt-3 flex gap-2 border-t-2 border-dashed border-ink/25 pt-3 font-elite text-[15px] italic leading-snug text-ink/80">
           <Quote size={16} className="mt-0.5 shrink-0 text-brick" aria-hidden="true" />
@@ -113,6 +119,10 @@ export default function AiAdvisorModal({ open, onClose, game, initialTab = 'poli
   const [wageLoading, setWageLoading] = useState(false);
   const [wageResult, setWageResult] = useState(null);
   const [wageError, setWageError] = useState('');
+  const [headlineLoading, setHeadlineLoading] = useState(false);
+  const [headlineResult, setHeadlineResult] = useState(null);
+  const [headlineError, setHeadlineError] = useState('');
+  const headlineReq = useRef(0);
   const policyReq = useRef(0);
   const wageReq = useRef(0);
   const wageNumber = Number(wageValue);
@@ -175,6 +185,24 @@ export default function AiAdvisorModal({ open, onClose, game, initialTab = 'poli
     }
   };
 
+  const runHeadline = async () => {
+    const requestId = headlineReq.current + 1;
+    headlineReq.current = requestId;
+    setHeadlineLoading(true);
+    setHeadlineError('');
+    try {
+      const result = await generateNewspaperHeadline({
+        countryId: game.countryId,
+        year: game.year,
+      });
+      if (headlineReq.current === requestId) setHeadlineResult(result);
+    } catch (error) {
+      if (headlineReq.current === requestId) setHeadlineError('Gazete manşeti alınamadı. Lütfen tekrar deneyin.');
+    } finally {
+      if (headlineReq.current === requestId) setHeadlineLoading(false);
+    }
+  };
+
   const suggestions = ['Kolonya vergisi', 'Öğrenci affı', 'Dış borç takası', 'Mahalle kreşleri'];
 
   return (
@@ -182,7 +210,7 @@ export default function AiAdvisorModal({ open, onClose, game, initialTab = 'poli
       open={open}
       onClose={onClose}
       title="AI Danışman"
-      kicker={`Kulis Odas? ? ${aiStatus().modeLabel || 'Yerel mod'}`}
+      kicker={`Kulis Odası — ${aiStatus().modeLabel || 'Yerel mod'}`}
       wide
       footer={
         <div className="flex flex-col gap-1.5 text-[11px] leading-snug text-ink/65 sm:flex-row sm:items-center sm:justify-between">
@@ -217,6 +245,17 @@ export default function AiAdvisorModal({ open, onClose, game, initialTab = 'poli
           }`}
         >
           <Wallet size={13} aria-hidden="true" /> Asgari Ücret Komisyonu
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'headline'}
+          onClick={() => setTab('headline')}
+          className={`inline-flex items-center gap-2 border-[3px] border-ink px-3 py-2 font-pixel text-[8px] uppercase tracking-wide transition-all ${
+            tab === 'headline' ? 'bg-ink text-gold' : 'bg-white/45 text-ink shadow-pixelSm hover:bg-white'
+          }`}
+        >
+          <Newspaper size={13} aria-hidden="true" /> Gazete Manşeti
         </button>
       </div>
 
@@ -282,6 +321,28 @@ export default function AiAdvisorModal({ open, onClose, game, initialTab = 'poli
               Bir fikriniz yoksa boş bırakıp “Öneri Üret”e basın; danışman ülkenin en zayıf göstergesinden bir politika çıkarır.
             </div>
           )}
+        </div>
+      ) : tab === 'headline' ? (
+        <div>
+          <div className="border-[3px] border-ink bg-white/45 p-3.5">
+            <h3 className="font-news text-lg font-bold uppercase leading-none text-ink">Gazete Manşeti</h3>
+            <p className="mt-2 text-xs leading-snug text-ink/60">Yıl sonu gazetesi; yerel mod veya AI Edge manşeti üretir.</p>
+            <button type="button" onClick={runHeadline} disabled={headlineLoading} className="btn-pixel btn-primary mt-3 w-full !py-2.5">
+              {headlineLoading ? <RefreshCw size={14} className="animate-spin" aria-hidden="true" /> : <Sparkles size={14} aria-hidden="true" />}
+              {headlineLoading ? 'Oluşturılıyor...' : 'Gazete Manşeti Üret'}
+            </button>
+            {headlineError && <div className="mt-2 border-2 border-brick bg-[#f6ddd6] px-2.5 py-1.5 text-xs font-semibold text-brick">{headlineError}</div>}
+            {headlineResult && (
+              <article className="animate-cardIn mt-4 border-[3px] border-ink bg-white/55 p-4 shadow-pixel">
+                <SourceBadge result={headlineResult} />
+                <h4 className="mt-3 font-serif text-2xl font-black leading-tight text-ink">{headlineResult.headline}</h4>
+                <p className="mt-2 text-sm leading-relaxed text-ink/80">{headlineResult.dek}</p>
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  <span className="border-2 border-ink/25 bg-paper px-2 py-1 font-crt text-base leading-none text-ink/75">Ton: {headlineResult.tone}</span>
+                </div>
+              </article>
+            )}
+          </div>
         </div>
       ) : (
         <div>

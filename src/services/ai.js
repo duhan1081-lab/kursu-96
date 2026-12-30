@@ -55,7 +55,9 @@ export async function generateNewspaperHeadline(input = {}) {
   const fallback = localHeadline(input);
   if (!configured) return { ...fallback, source: 'fallback', configured: false };
   try {
-    const payload = await postPolicyEdge({ mode: 'headline', ...input });
+    const country = COUNTRY_MAP[input.countryId] ?? COUNTRIES[0];
+    const countrySummary = `${country.name} (${country.capital})`;
+    const payload = await postPolicyEdge({ mode: 'headline', ...input, countrySummary });
     const headline = typeof payload?.headline === 'string' && payload.headline.trim() ? payload.headline.trim().slice(0, 80) : fallback.headline;
     const dek = typeof payload?.dek === 'string' && payload.dek.trim() ? payload.dek.trim().slice(0, 140) : fallback.dek;
     const tone = typeof payload?.tone === 'string' ? payload.tone : fallback.tone;
@@ -486,6 +488,7 @@ async function requestAdvisorEvaluation(payload) {
     mechanics: String(data.mechanics || '').trim().slice(0, 320) || 'Meclis kulisinde bir sonraki adım için bakanlıklara havale edilmeli.',
     effects: cleanList(data.effects, ['Etki değerlendirmesi için uzman raporu beklenecek (tahmini).']),
     risks: cleanList(data.risks, ['Uygulama takviminde gecikme']),
+    riskComment: String(data.riskComment || '').trim().slice(0, 300) || (Array.isArray(data.risks) ? data.risks.join(' ') : ''),
     flavor: String(data.flavor || '').trim().slice(0, 260),
     model: data.model || 'ai-policy',
   };

@@ -421,6 +421,9 @@ function QuarterPanel({
     setPolicyFeedback(null);
     setSubmittingPolicy(false);
   }, [effectiveActorId, game.id, game.year, progress.quarter]);
+  useEffect(() => {
+    if (typeof qView?.policyDraft === 'string') setPolicyText(qView.policyDraft);
+  }, [qView?.policyDraft]);
   const myPlayer = seatPlayers.find((player) => player.id === effectiveActorId) || null;
   const mySeatIds = new Set(myPlayer?.seatIds ?? []);
   const myPolicyCount = effectiveActorId ? (progress.policyCounts[effectiveActorId] ?? 0) : 0;
@@ -661,6 +664,29 @@ function QuarterPanel({
             <span className="font-crt text-[11px] leading-none text-paper/40">
               {policyText.trim().length}/600 karakter • Enter: gönder • Shift+Enter: yeni satır
             </span>
+            <button
+              type="button"
+              disabled={!canWrite || submittingPolicy || policyText.trim().length === 0}
+              onClick={() => onSavePolicyDraft(policyText)}
+              className="btn-pixel !py-1.5 !text-[8px] disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              Taslağı Kaydet
+            </button>
+            {showDeviceSelector && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (seatPlayers.length > 0) {
+                    const idx = seatPlayers.findIndex((p) => p.id === effectiveActorId);
+                    const next = seatPlayers[(idx + 1) % seatPlayers.length];
+                    if (next) onDeviceActorChange?.(next.id);
+                  }
+                }}
+                className="btn-pixel !py-1.5 !text-[8px]"
+              >
+                Sırayı Devret
+              </button>
+            )}
             <button
               type="button"
               disabled={!canWrite || submittingPolicy || policyText.trim().length < 10}

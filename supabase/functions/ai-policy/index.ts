@@ -36,7 +36,7 @@ const EFFECT_LIMITS: Record<EffectField, [number, number]> = {
   diligence: [-10, 10],
 };
 
-const MODES = ['policy', 'advisor', 'minimum_wage'] as const;
+const MODES = ['policy', 'advisor', 'minimum_wage', 'headline'] as const;
 type Aimode = (typeof MODES)[number];
 
 const MAX_TEXTS = 3;
@@ -191,6 +191,7 @@ function normalizeAdvisorOutput(raw: unknown): Record<string, unknown> | null {
     mechanics: safeString(obj.mechanics, 300) || 'Meclis kulisinde bir sonraki adım için bakanlıklara havale edilmeli.',
     effects: effects.length > 0 ? effects : ['Etki değerlendirmesi için uzman raporu beklenecek (tahmini).'],
     risks: risks.length > 0 ? risks : ['Uygulama takviminde gecikme'],
+    riskComment: safeString(obj.riskComment, 300) || risks.join(' '),
     flavor: safeString(obj.flavor, 240),
   };
 }
@@ -206,6 +207,40 @@ function normalizeWageOutput(raw: unknown): Record<string, unknown> | null {
     comment,
     recommendation: safeString(obj.recommendation, 300) || 'Enflasyonla uyumlu bir ara zam veya vergi iadesi değerlendirilmeli.',
   };
+}
+
+function normalizeHeadlineOutput(raw: unknown): Record<string, unknown> | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const headline = safeString(obj.headline, 80);
+  if (!headline) return null;
+  return {
+    headline,
+    dek: safeString(obj.dek, 140),
+    tone: safeString(obj.tone, 20) || 'dengeli',
+  };
+}
+
+function buildHeadlineSystemPrompt(): string {
+  return (
+    'Sen KüRSü 96 adlı retro siyaset simülasyonunun gazete manşeti yazarısın. ' +
+    'Kısa, tutarlı ve yorumlanabilir bir Türkçe manşeti yazarsın; gerçek kişileri veya kurumları hedefleme. ' +
+    'Yalnızca geçerli JSON döndür; markdown, kod bloğu veya ek aği klama kullanma.'
+  );
+}
+
+function buildHeadlinePrompt(body: Record<string, unknown>, countrySummary: string): string {
+  const year = Number.isFinite(Number(body.year)) ? Number(body.year) : 1;
+  const phase = safeString(body.phase, 40) || 'yıl sonu';
+  const topEvent = safeString(body.topEvent, 120);
+  return [
+    `ÜLKE ÖZETİ: ${countrySummary}`,
+    `YIL: ${year}. yıl. ASLAMA: ${phase}`,
+    topEvent ? `EN ÖNEM: ${topEvent}` : '',
+    '',
+    'Yanıtı SADECE JSON olarak döndür:',
+    '{"headline":"En fazla 10 kelimelik manşet","dek":"2-3 cümlelik altı satır","tone":"dengeli|iyimser|kriz"}',
+  ].filter(Boolean).join('\n');
 }
 
 function buildPolicySystemPrompt(): string {
@@ -271,7 +306,7 @@ function buildAdvisorPrompt(body: Record<string, unknown>, countrySummary: strin
       : 'Serbest, yaratıcı ve göstergelere göre mantıklı bir politika önerisi tasarla. "Kolonya vergisi" gibi beklenmedik ama dışarındırıcı olabilir.',
     '',
     'Yanıtı SADECE JSON olarak döndür:',
-    '{"title":"En fazla 6 kelimelik politika adı","summary":"2-3 cümlelik açıklama","mechanics":"Oyun içinde nasıl işleyeceğine dair 1 cümle","effects":["Etki 1 (tahmini)","Etki 2 (tahmini)"],"risks":["Risk 1","Risk 2"],"flavor":"Gazete kupürü gibi tek cümlelik alıntı"}',
+    '{"title":"En fazla 6 kelimelik politika adı","summary":"2-3 cümlelik açıklama","mechanics":"Oyun içinde nasıl işleyeceğine dair 1 cümle","effects":["Etki 1 (tahmini)","Etki 2 (tahmini)"],"risks":["Risk 1","Risk 2"],"riskComment":"Risk yorumu","flavor":"Gazete kupürü gibi tek cümlelik alıntı"}',
   ].join('\n');
 }
 
@@ -441,6 +476,12 @@ Deno.serve(async (request: Request): Promise<Response> => {
     temperature = 0.65;
     normalize = normalizeWageOutput;
     invalidError = 'AI_INVALID_WAGE';
+  } else if (mode === 'headline') {
+    system = buildHeadlineSystemPrompt();
+    prompt = buildHeadlinePrompt(body, countrySummary);
+    temperature = 0.5;
+    normalize = normalizeHeadlineOutput;
+    invalidError = 'AI_INVALID_HEADLINE';
   } else {
     system = buildPolicySystemPrompt();
     prompt = buildPolicyPrompt(body, texts, countrySummary);
@@ -465,7 +506,15 @@ Deno.serve(async (request: Request): Promise<Response> => {
     if (!normalized) {
       return jsonResponse({ error: invalidError }, 502);
     }
-    return jsonResponse({ ...normalized, provider, model });
+    const responseBody: Record<string, unknown> = { ...normalized, provider, model };
+    if (mode === 'policy' && !responseBody.headline) {
+      responseBody.headline = safeString(String(responseBody.sentence ?? ''), 80);
+    }
+    if (mode === 'advisor' && !responseBody.riskComment) {
+      const risks = Array.isArray(responseBody.risks) ? responseBody.risks : [];
+      responseBody.riskComment = risks.join(' ');
+    }
+    return jsonResponse(responseBody);
   } catch (error) {
     const code = safeString((error as Error)?.message || 'AI_PROVIDER_ERROR', 120);
     return jsonResponse({ error: 'AI_PROVIDER_ERROR', details: code }, 502);
