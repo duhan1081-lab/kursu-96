@@ -79,7 +79,14 @@ export default function SetupScreen({ onStart, onStartLobby, initialSetup, onOpe
     });
     return base;
   });
-  const [avatars, setAvatars] = useState(() => Array.from({ length: 6 }, (_, i) => AVATAR_PRESETS[i % AVATAR_PRESETS.length]));
+  const defaultAvatarsFor = (count) => seatsForPlayerCount(count).map((ids) => SEAT_MAP[ids[0]]?.avatar || 'president');
+  const [avatars, setAvatars] = useState(() => {
+    const base = defaultAvatarsFor(initialSetup?.playerCount ?? 6);
+    const saved = initialSetup?.playerAvatars ?? [];
+    saved.forEach((a, i) => { if (i < base.length && typeof a === 'string' && a) base[i] = a; });
+    while (base.length < 6) base.push(AVATAR_PRESETS[base.length % AVATAR_PRESETS.length]);
+    return base;
+  });
 
   const country = COUNTRY_MAP[countryId] ?? COUNTRIES[0];
   const effective = useMemo(() => getCountryStart(countryId), [countryId]);
@@ -126,6 +133,15 @@ export default function SetupScreen({ onStart, onStartLobby, initialSetup, onOpe
     }
     catch (e) { setRoomMsg(String(e?.message || e)); }
     finally { setRoomBusy(false); }
+  };
+
+  const handlePlayerCountChange = (count) => {
+    setPlayerCount(count);
+    setAvatars(() => {
+      const next = defaultAvatarsFor(count);
+      while (next.length < 6) next.push(AVATAR_PRESETS[next.length % AVATAR_PRESETS.length]);
+      return next;
+    });
   };
 
   const handleNameChange = (index, value) => {
@@ -322,33 +338,56 @@ export default function SetupScreen({ onStart, onStartLobby, initialSetup, onOpe
                 </span>
                 <span className="font-crt text-base leading-none text-ink/60">3–6 kişi • aynı ekran</span>
               </div>
-              <div className="grid grid-cols-4 gap-2" role="group" aria-label="Oyuncu sayısı">
-                {/* Mode */}
-                <div className="mb-4">
-                  <p className="font-pixel text-[8px] uppercase tracking-wider text-muted">Oyun Modu</p>
-                  <div className="mt-2 grid grid-cols-3 gap-2">
-                    {[{id:'quick',label:'H?zl?',desc:'2 y?l ? 1 metin'},{id:'standard',label:'Standart',desc:'4 y?l ? 3 metin'},{id:'epic',label:'Uzun',desc:'6 y?l ? 3 metin'}].map((m) => (
-                      <button key={m.id} type="button" onClick={() => setMode(m.id)} className={`border-2 px-2 py-2 text-left ${mode===m.id ? 'border-ink bg-paper shadow-stamp-sm' : 'border-ink/20 bg-ink/5 opacity-70 hover:opacity-100'}`}>
-                        <p className="font-pixel text-[8px] uppercase tracking-wider text-ink">{m.label}</p>
-                        <p className="mt-1 font-body text-[11px] text-muted">{m.desc}</p>
+              <div className="mb-4">
+                <p className="font-pixel text-[8px] uppercase tracking-wider text-ink/55">Oyun Modu</p>
+                <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  {[
+                    { id: 'quick', label: 'Hızlı', desc: '2 yıl • 1 metin' },
+                    { id: 'standard', label: 'Standart', desc: '4 yıl • 3 metin' },
+                    { id: 'epic', label: 'Uzun', desc: '6 yıl • 3 metin' },
+                  ].map((m) => {
+                    const active = mode === m.id;
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => setMode(m.id)}
+                        className={`min-w-0 border-2 px-3 py-2 text-left transition-colors ${
+                          active
+                            ? 'border-brick bg-[#fff3c4] text-ink shadow-pixelSm'
+                            : 'border-ink/20 bg-white/45 text-ink/70 hover:border-ink/40 hover:bg-white/70'
+                        }`}
+                      >
+                        <p className="whitespace-nowrap font-pixel text-[8px] uppercase tracking-[0.08em] text-ink">{m.label}</p>
+                        <p className={`mt-1 whitespace-nowrap font-crt text-sm leading-none ${active ? 'text-ink/70' : 'text-ink/55'}`}>{m.desc}</p>
                       </button>
-                    ))}
-                  </div>
-                  <label className="mt-2 flex items-center gap-2 font-body text-[12px] text-ink"><input type="checkbox" checked={guided} onChange={(e)=>setGuided(e.target.checked)} /> Rehberli mod</label>
+                    );
+                  })}
                 </div>
-                {[3, 4, 5, 6].map((count) => (
-                  <button
-                    key={count}
-                    type="button"
-                    onClick={() => setPlayerCount(count)}
-                    aria-pressed={playerCount === count}
-                    className={`border-[3px] border-ink py-2 font-pixel text-xs transition-all ${
-                      playerCount === count ? 'bg-ink text-gold shadow-none' : 'bg-white/55 text-ink shadow-pixelSm hover:bg-white'
-                    }`}
-                  >
-                    {count}
-                  </button>
-                ))}
+                <label className="mt-2 flex items-center gap-2 font-body text-[12px] text-ink">
+                  <input type="checkbox" checked={guided} onChange={(e) => setGuided(e.target.checked)} />
+                  Rehberli mod
+                </label>
+              </div>
+
+              <div className="grid grid-cols-4 gap-2" role="group" aria-label="Oyuncu sayısı">
+                {[3, 4, 5, 6].map((count) => {
+                  const active = playerCount === count;
+                  return (
+                    <button
+                      key={count}
+                      type="button"
+                      onClick={() => handlePlayerCountChange(count)}
+                      aria-pressed={active}
+                      className={`min-w-0 border-[3px] border-ink py-2.5 font-pixel text-xs leading-none transition-all ${
+                        active ? 'bg-ink text-gold shadow-none' : 'bg-white/55 text-ink shadow-pixelSm hover:bg-white'
+                      }`}
+                    >
+                      {count}
+                    </button>
+                  );
+                })}
               </div>
               <p className="mt-2 text-xs leading-snug text-ink/65">
                 {playerCount === 6
