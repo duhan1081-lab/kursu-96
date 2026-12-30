@@ -5,6 +5,7 @@ import { INDICATORS, formatIndicatorValue } from '../../data/indicators';
 import { SEATS, SEAT_MAP, describeSeatList } from '../../data/seats';
 import { ALIGN_BONUS, TAG_LABELS, getDirectiveChoices } from '../../data/directives';
 import { getCardForSeat } from '../../data/ministryCards';
+import { isPolicySubmitKey } from '../../utils/policyInput';
 import {
   CENSURE_PENALTY,
   CONFIDENCE_BONUS,
@@ -411,9 +412,13 @@ function QuarterPanel({
   const viewActorId = effectiveActorId || '__none__';
   const qView = getQuarterView(game, viewActorId);
   const [policyText, setPolicyText] = useState('');
+  const [policyFeedback, setPolicyFeedback] = useState(null);
+  const [submittingPolicy, setSubmittingPolicy] = useState(false);
   useEffect(() => {
     setPolicyText('');
-  }, [effectiveActorId]);
+    setPolicyFeedback(null);
+    setSubmittingPolicy(false);
+  }, [effectiveActorId, game.id, game.year, progress.quarter]);
   const myPlayer = seatPlayers.find((player) => player.id === effectiveActorId) || null;
   const mySeatIds = new Set(myPlayer?.seatIds ?? []);
   const myPolicyCount = effectiveActorId ? (progress.policyCounts[effectiveActorId] ?? 0) : 0;
@@ -425,11 +430,49 @@ function QuarterPanel({
   const hiddenChoices = game.quarterSession?.hiddenChoiceCount ?? 0;
   const hiddenWriters = game.quarterSession?.hiddenPolicyWriterCount ?? 0;
 
-  const submitPolicy = () => {
+  const submitPolicy = async () => {
+    if (submittingPolicy) return;
     const clean = policyText.trim();
-    if (!clean || !canWrite || !effectiveActorId) return;
-    onPolicyText?.(clean, effectiveActorId);
-    setPolicyText('');
+    if (!canWrite || !effectiveActorId || clean.length < 10) return;
+    if (typeof onPolicyText !== 'function') {
+      setPolicyFeedback({
+        type: 'error',
+        message: 'Politika kaydetme servisi kullanılamıyor. Yazdığın metin korunuyor.',
+      });
+      return;
+    }
+    setSubmittingPolicy(true);
+    setPolicyFeedback(null);
+    try {
+      const result = await onPolicyText(clean, effectiveActorId);
+      if (result === null || result === false) {
+        setPolicyFeedback({
+          type: 'error',
+          message: 'Politika metni kaydedilemedi. Yazdığın metin korunuyor; lütfen tekrar dene.',
+        });
+        return;
+      }
+      setPolicyText('');
+      const nextCount = Math.min(POLICY_TEXT_SLOTS, myPolicyCount + 1);
+      setPolicyFeedback({
+        type: 'success',
+        message: `Politika metni kaydedildi (${nextCount}/${POLICY_TEXT_SLOTS}). İçerik yıl sonuna kadar gizli kalır.`,
+      });
+    } catch (err) {
+      const detail = err?.message ? ` (${err.message})` : '';
+      setPolicyFeedback({
+        type: 'error',
+        message: `Politika metni kaydedilemedi${detail}. Yazdığın metin korunuyor; lütfen tekrar dene.`,
+      });
+    } finally {
+      setSubmittingPolicy(false);
+    }
+  };
+
+  const handlePolicyKeyDown = (event) => {
+    if (!isPolicySubmitKey(event)) return;
+    event.preventDefault();
+    void submitPolicy();
   };
 
   return (
@@ -566,30 +609,59 @@ function QuarterPanel({
           </div>
           <textarea
             value={policyText}
-            onChange={(event) => setPolicyText(event.target.value)}
-            disabled={!canWrite}
+            onChange={(event) => {
+              setPolicyText(event.target.value);
+              if (policyFeedback?.type === 'error') setPolicyFeedback(null);
+            }}
+            onKeyDown={handlePolicyKeyDown}
+            disabled={!canWrite || submittingPolicy}
             maxLength={600}
             rows={2}
+            aria-label="Politika metni"
             placeholder={canWrite ? 'Bu çeyrek için politika metnini yaz (10–600 karakter)...' : progress.resolved ? 'Çeyrek çözümlendi.' : 'Bu çeyrek için 3 politika metni tamamlandı.'}
             className="mt-1 w-full resize-y border border-paper/20 bg-black/30 px-2 py-1.5 text-[13px] leading-snug text-paper placeholder:text-paper/30 disabled:opacity-50"
           />
           <div className="mt-1 flex flex-wrap items-center justify-between gap-1.5">
-            <span className="font-crt text-[11px] leading-none text-paper/40">{policyText.trim().length}/600 karakter</span>
+            <span className="font-crt text-[11px] leading-none text-paper/40">
+              {policyText.trim().length}/600 karakter • Enter: gönder • Shift+Enter: yeni satır
+            </span>
             <button
               type="button"
-              disabled={!canWrite || policyText.trim().length < 10}
-              onClick={submitPolicy}
+              disabled={!canWrite || submittingPolicy || policyText.trim().length < 10}
+              onClick={() => void submitPolicy()}
               className="btn-pixel !py-1.5 !text-[8px] disabled:cursor-not-allowed disabled:opacity-45"
             >
-              Politika Metnini Gönder
+              {submittingPolicy ? 'Gönderiliyor...' : 'Politika Metnini Gönder'}
             </button>
+          </div>
+          <div aria-live="polite" aria-atomic="true">
+            {policyFeedback && (
+              <div
+                role={policyFeedback.type === 'error' ? 'alert' : 'status'}
+                className={`mt-1.5 border-2 px-2 py-1.5 font-crt text-[12px] leading-snug ${
+                  policyFeedback.type === 'error'
+                    ? 'border-brick/50 bg-brick/15 text-[#ffb4aa]'
+                    : 'border-teal/50 bg-teal/15 text-[#9bd493]'
+                }`}
+              >
+                {policyFeedback.message}
+              </div>
+            )}
           </div>
           {myPolicyEntries.length > 0 && (
             <div className="mt-1.5 grid gap-1">
               {myPolicyEntries.map((entry) => (
                 <div key={entry.slot} className="border border-paper/10 bg-black/20 px-2 py-1 font-crt text-[12px] leading-tight text-paper/65">
-                  <strong className="text-gold">{entry.slot}.</strong> {entry.text.slice(0, 120)}
-                  {entry.text.length > 120 ? '…' : ''}
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <span className="text-gold">{entry.slot}. politika</span>
+                    <span className="border border-teal/40 bg-teal/15 px-1.5 py-0.5 font-pixel text-[6px] uppercase tracking-wider text-[#9bd493]">
+                      Kaydedildi
+                    </span>
+                  </div>
+                  <span className="mt-0.5 block">
+                    {entry.text.slice(0, 120)}
+                    {entry.text.length > 120 ? '…' : ''}
+                  </span>
                   <span className="block text-paper/35">{entry.engine === 'ai-hook' ? 'AI değerlendirmesi' : 'Kural tabanlı değerlendirme'} • {entry.note}</span>
                 </div>
               ))}

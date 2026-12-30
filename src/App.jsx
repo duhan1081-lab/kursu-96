@@ -33,6 +33,7 @@ import {
   updateLobbySlot,
 } from './game/engine';
 import { createPolicyAiHook } from './services/ai';
+import { getScrollResetKey } from './utils/scrollReset';
 import useGameSession from './hooks/useGameSession';
 import SetupScreen from './components/setup/SetupScreen';
 import LobbyScene from './components/lobby/LobbyScene';
@@ -127,20 +128,9 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [error, clearError]);
 
-  // Yeni sahne, yıl veya adım açıldığında sayfayı yukarı al.
-  const scrollKey = game
-    ? [
-        game.phase,
-        game.year,
-        game.decisionIndex,
-        game.vote?.index,
-        game.vote?.ballots?.length,
-        game.interview?.step,
-        game.interview?.answers?.length,
-        game.election?.kingmakerIndex,
-        game.election?.kingmakerVotes?.length,
-      ].join('|')
-    : 'setup';
+  // Yalnızca oyun veya gerçek faz değişiminde sayfayı yukarı al. Karar, oy,
+  // mikro politika ve Realtime state_sync güncellemeleri kaydırmayı korur.
+  const scrollKey = getScrollResetKey(game);
   useEffect(() => {
     // CSS'teki smooth kaydırma sahne geçişlerini geciktirmesin: anında başa dön.
     window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
