@@ -14,6 +14,7 @@ import {
   getActiveVoter,
   getAnnualDecisionView,
   getMinisterMetricRows,
+  getMicroPoliciesView,
   getPlayerBySeat,
   getPresident,
   getQuarterProgress,
@@ -656,6 +657,7 @@ export default function ParliamentScene({
   localPlayerId = null,
   onBudget,
   onPolicy,
+  onMicroPolicy,
   onDirective,
   onPresidentDecision,
   onDecision,
@@ -700,6 +702,8 @@ export default function ParliamentScene({
     }
   }, [game.phase, game.year]);
   const annualView = useMemo(() => getAnnualDecisionView(game, viewActorId), [game, viewActorId]);
+  const microView = useMemo(() => getMicroPoliciesView(game, viewActorId), [game, viewActorId]);
+  const [microFeedback, setMicroFeedback] = useState('');
   const annualPendingCards = annualView.myPendingCards ?? [];
   const annualDecidedCards = annualView.myDecidedCards ?? [];
   const annualCabinetStatus = annualView.cabinetStatus ?? [];
@@ -895,6 +899,63 @@ export default function ParliamentScene({
               </div>
             </section>
           )}
+          {/* Kurum & Mikro Politikalar */}
+          <section className="paper-panel p-3 sm:p-4" aria-label="Kurum ve mikro politikalar">
+            <div className="flex flex-wrap items-end justify-between gap-2 border-b-[3px] border-ink pb-3">
+              <div>
+                <div className="kicker">Democracy 4 Tarzı • Kurum & Mikro Politikalar</div>
+                <h2 className="mt-1 font-serif text-[24px] font-black leading-none sm:text-3xl">Bakanlık kurum ayarları</h2>
+                <p className="mt-1.5 max-w-2xl text-sm leading-snug text-ink/70">
+                  Her bakan yalnızca kendi kurum ayarlarını değiştirir. Diğer bakanlıkların ayarları kilitli/gizlidir; değişiklikler yıl sonu raporuna kadar maskelenir.
+                </p>
+              </div>
+              {microFeedback ? <div className="border-2 border-teal/40 bg-teal/10 px-2.5 py-2 font-crt text-sm text-teal">{microFeedback}</div> : null}
+            </div>
+            <div className="mt-3 grid gap-2.5 lg:grid-cols-2">
+              {['treasury','trade','interior','foreign','education'].map((seatId) => {
+                const seat = SEAT_MAP[seatId];
+                const row = microView?.[seatId];
+                const canEdit = !localPlayerId || game.seats?.[seatId] === localPlayerId;
+                const visible = row?.visible && canEdit;
+                return (
+                  <div key={seatId} className={`border-2 p-2.5 ${visible ? 'border-ink bg-[#fbf5e6]' : 'border-ink/15 bg-[#efe7d2]/70 opacity-85'}`}>
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <div className="font-pixel text-[7px] uppercase tracking-wider text-brick">{seat.title}</div>
+                        <div className="font-news text-base font-bold uppercase leading-none text-ink">{row?.title || seat.short}</div>
+                      </div>
+                      {!visible && <span className="border border-ink/20 bg-ink/5 px-2 py-1 font-pixel text-[6px] uppercase tracking-wider text-ink/45">Kilitli / Fog of War</span>}
+                    </div>
+                    <div className="mt-2 space-y-2">
+                      {(row?.policies || []).map((policy) => (
+                        <div key={policy.id} className="flex flex-wrap items-center gap-1.5">
+                          <span className="min-w-[120px] font-crt text-sm text-ink/60">{policy.title}:</span>
+                          {visible ? policy.options.map((opt) => (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              disabled={!visible}
+                              onClick={() => {
+                                if (!visible) return;
+                                onMicroPolicy?.(seatId, policy.id, opt.id);
+                                setMicroFeedback('Gizli mikro politika ayarı kaydedildi (yıl sonu açılır).');
+                                window.setTimeout(() => setMicroFeedback(''), 2200);
+                              }}
+                              className={`border px-2 py-0.5 font-crt text-sm ${policy.selectedOptionId === opt.id ? 'border-teal bg-teal/10 text-teal' : 'border-ink/20 bg-white/60 text-ink/60 hover:bg-white'}`}
+                            >
+                              {opt.label}
+                            </button>
+                          )) : <span className="font-crt text-sm text-ink/35">Gizli (yıl sonunda açılır)</span>}
+                        </div>
+                      ))}
+                      {!row?.policies?.length && <div className="font-crt text-sm text-ink/35">Bu bakanlık için ayar yok.</div>}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
           {game.phase === 'parliament_directive' && (
             <section className="paper-panel p-3 sm:p-4" aria-label="Cumhurbaşkanı direktifi seçimi">
               <div className="flex flex-wrap items-end justify-between gap-2 border-b-[3px] border-ink pb-3">

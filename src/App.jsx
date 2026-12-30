@@ -24,6 +24,7 @@ import {
   resolveQuarterAsync,
   resolveVeto,
   setPolicySetting,
+  setMicroPolicy,
   startGameWithRandomPresident,
   submitAnnualDecision,
   submitConfidentialAnswer,
@@ -196,6 +197,11 @@ export default function App() {
     if (online && !actorId) return state;
     return setPolicySetting(state, seatId, optionId, actorId);
   }), [apply, online, actorId]);
+
+  const handleMicroPolicy = useCallback((seatId, policyId, optionId) => apply((state) => {
+    if (online && !actorId) return state;
+    return setMicroPolicy(state, actorId, seatId, policyId, optionId);
+  }), [apply, online, actorId]);
   const handleDirective = useCallback((directiveId) => apply((state) => {
     if (online && !actorId) return state;
     return chooseDirective(state, directiveId, actorId);
@@ -360,6 +366,7 @@ export default function App() {
           onProceedInterview={handleProceedToInterview}
           onQuarterDecision={handleQuarterDecision}
           onPolicyText={handlePolicyText}
+          onMicroPolicy={handleMicroPolicy}
           onResolveQuarter={handleResolveQuarter}
           onAdvanceQuarter={handleAdvanceQuarter}
           onOpenAi={openAi}
