@@ -38,8 +38,31 @@ export function aiStatus() {
     configured,
     model: 'ai-policy',
     provider: 'supabase-edge',
-    label: configured ? 'Supabase AI Edge bağlı' : 'Yedek şablonlar',
+    label: configured ? 'Supabase AI Edge ba?l?' : 'Yedek şablonlar',
+    modeLabel: configured ? 'Bulut AI Edge' : 'Yerel mod',
   };
+}
+
+function localHeadline({ countryId, year, phase, topEvent, mood } = {}) {
+  const country = COUNTRY_MAP[countryId]?.name ?? '?lke';
+  const moodLine = mood === 'crisis' ? 'Kriz Masas?' : mood === 'upbeat' ? '?yimser Ba?l?k' : 'Dengeli G?ndem';
+  const eventLine = topEvent ? String(topEvent).slice(0, 60) : 'Kabine G?ndemi';
+  return { headline: `${country} ${year}: ${eventLine}`.slice(0, 80), dek: `${moodLine} ? ${phase || 'y?l sonu'} de?erlendirmesi.`.slice(0, 140), tone: mood || 'balanced' };
+}
+
+export async function generateNewspaperHeadline(input = {}) {
+  const configured = isPolicyAiConfigured();
+  const fallback = localHeadline(input);
+  if (!configured) return { ...fallback, source: 'fallback', configured: false };
+  try {
+    const payload = await postPolicyEdge({ mode: 'headline', ...input });
+    const headline = typeof payload?.headline === 'string' && payload.headline.trim() ? payload.headline.trim().slice(0, 80) : fallback.headline;
+    const dek = typeof payload?.dek === 'string' && payload.dek.trim() ? payload.dek.trim().slice(0, 140) : fallback.dek;
+    const tone = typeof payload?.tone === 'string' ? payload.tone : fallback.tone;
+    return { headline, dek, tone, source: 'edge', configured: true };
+  } catch {
+    return { ...fallback, source: 'fallback', configured: true, fallbackReason: 'AI man?eti al?namad?; yerel mod kullan?ld?.' };
+  }
 }
 
 function indicatorLines(indicators) {

@@ -4,6 +4,8 @@ import {
   advanceFromCapital,
   advanceFromNewspaper,
   advanceQuarter,
+  chooseQuarterEvent,
+  savePolicyDraft,
   answerInterview,
   canHostStartGame,
   castKingmakerVote,
@@ -302,6 +304,16 @@ export default function App() {
       return submitPolicyTextAsync(state, resolvedActor, text, { aiHook });
     });
   }, [applyAsync, online, actorId]);
+  const handleQuarterEvent = useCallback(
+    (optionId) => run(() => chooseQuarterEvent(game, activePlayerId, optionId)),
+    [activePlayerId, apply, game, run],
+  );
+
+  const handleSavePolicyDraft = useCallback(
+    (text) => run(() => savePolicyDraft(game, activePlayerId, text)),
+    [activePlayerId, apply, game, run],
+  );
+
   const handleResolveQuarter = useCallback(async () => {
     if (room?.code && room.role !== 'host') return null;
     return applyAsync(async (state) => {
@@ -376,6 +388,8 @@ export default function App() {
           onMicroPolicy={handleMicroPolicy}
           onResolveQuarter={handleResolveQuarter}
           onAdvanceQuarter={handleAdvanceQuarter}
+          onQuarterEvent={handleQuarterEvent}
+          onSavePolicyDraft={handleSavePolicyDraft}
           onOpenAi={openAi}
           keyboardEnabled={keyboardEnabled}
           isHost={!online || room?.role === 'host'}

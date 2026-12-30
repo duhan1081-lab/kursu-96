@@ -564,6 +564,11 @@ function ensureLastEffectChain(state) {
 
 export function normalizeGameState(state) {
   if (!state || typeof state !== 'object') return state;
+  if (!Array.isArray(state.eventHistory)) state.eventHistory = [];
+  if (!state.personalGoals || typeof state.personalGoals !== 'object') state.personalGoals = {};
+  if (state.legacy !== null && typeof state.legacy !== 'object') state.legacy = null;
+  try { ensureGameRules(state); } catch {}
+  if (Array.isArray(state.players)) for (const pl of state.players) { try { ensureCareer(pl); } catch {} }
   ensureUsedCardIds(state);
   ensureDeckState(state);
   ensurePendingEffects(state);
@@ -804,7 +809,9 @@ function startYear(next, year) {
   next.budget = defaultBudgetPlan(year);
   next.fogOfWar = defaultFogOfWar(year);
   next.yearEndReveal = null;
-  next.quarterSession = defaultQuarterSession(year);
+  next.personalGoals = createPersonalGoals(next);
+  next.quarterSession = defaultQuarterSession(year, next, 1);
+  next.legacy = null;
   // Darbe/muhtıra baskısı yıllar arasında birikip sınırsız büyümesin; yeni yıl temiz sayfayla başlar.
   next.coupPressure = defaultCoupPressure();
   ensureMinisterMetrics(next);
@@ -813,7 +820,7 @@ function startYear(next, year) {
   refreshMinisterMetrics(next);
 }
 
-export function createGame({ countryId = 'tr', playerNames = [], playerCount = 6, termYears } = {}) {
+export function createGame({ countryId = 'tr', playerNames = [], playerCount = 6, termYears, mode = null, guided = null, policyTextSlots = null } = {}) {
   const country = COUNTRY_MAP[countryId] ?? COUNTRIES[0];
   const count = PLAYER_PACKAGES[playerCount] ? playerCount : 6;
   const seatPackage = seatsForPlayerCount(count);
@@ -836,6 +843,8 @@ export function createGame({ countryId = 'tr', playerNames = [], playerCount = 6
   }));
   const seats = {};
   players.forEach((player) => player.seatIds.forEach((seatId) => (seats[seatId] = player.id)));
+  for (const p of players) ensureCareer(p);
+  const rules = resolveGameRules({ mode, termYears, policyTextSlots, guided, countryTermYears: termYears ?? TERM_YEARS });
 
   const shuffleSeed = (typeof crypto !== 'undefined' && crypto.getRandomValues)
     ? Array.from(crypto.getRandomValues(new Uint32Array(2))).map((n) => n.toString(16)).join('')
@@ -844,7 +853,8 @@ export function createGame({ countryId = 'tr', playerNames = [], playerCount = 6
     version: 1,
     id: `game-${Date.now()}`,
     countryId: country.id,
-    termYears: termYears ?? country.termYears ?? TERM_YEARS,
+    termYears: rules.termYears,
+    rules,
     year: 1,
     players,
     seats,
@@ -869,6 +879,9 @@ export function createGame({ countryId = 'tr', playerNames = [], playerCount = 6
     yearDrift: null,
     collapse: null,
     history: [],
+    eventHistory: [],
+    personalGoals: {},
+    legacy: null,
     log: [],
     usedCardIds: { president: [], treasury: [], trade: [], interior: [], foreign: [], education: [] },
     cardDecks: createCardDeckOrder({ countryId: country.id, seed: shuffleSeed }),
@@ -886,12 +899,14 @@ export function createGame({ countryId = 'tr', playerNames = [], playerCount = 6
     promises: [],
     ministerMetrics: defaultMinisterMetrics(),
     fogOfWar: defaultFogOfWar(1),
-    quarterSession: defaultQuarterSession(1),
+    quarterSession: null,
     coup: null,
     coupHistory: [],
     coupPressure: defaultCoupPressure(),
     yearEndReveal: null,
   };
+  state.personalGoals = createPersonalGoals(state);
+  state.quarterSession = defaultQuarterSession(1, state, 1);
 
   pushLog(
     state,
@@ -1714,6 +1729,23 @@ export function publishNewspaper(state, options = {}) {
   next.yearMandateDrift = mandateDrift;
   next.powerThreshold = Math.min(100, Math.round((beforePower + drift.baraj + mandateDrift.baraj) * 10) / 10);
 
+  const goalResults = evaluatePersonalGoals(next);
+  for (const resultGoal of goalResults) {
+    const player = getPlayer(next, resultGoal.playerId);
+    if (!player) continue;
+    const career = ensureCareer(player);
+    const goal = next.personalGoals?.[player.id];
+    if (resultGoal.completed) {
+      player.politicalCapital = Math.max(0, Number(player.politicalCapital || 0) + (goal?.reward?.capital ?? 1));
+      career.points += goal?.reward?.careerPoints ?? 10;
+      career.records.push({ year: next.year, type: 'goal', title: resultGoal.title, outcome: 'Hedef tutuldu', points: goal?.reward?.careerPoints ?? 10 });
+    } else {
+      career.points += Math.max(1, Math.round((resultGoal.progress || 0) / 20));
+    }
+    career.title = getCareerTitle(career.points);
+  }
+  next.legacy = buildLegacySummary(next);
+
   const card = getInterviewForYear(next.year, { order: next.interviewOrder, shuffleSeed: next.shuffleSeed });
   const guest = getPlayer(next, next.interview.guestPlayerId);
   const lastAnswer = next.interview.answers[next.interview.answers.length - 1] ?? null;
@@ -1756,6 +1788,11 @@ export function publishNewspaper(state, options = {}) {
     yearEndReveal,
     ministerMetrics: structuredClone(next.ministerMetrics),
     sealedChoices: yearEndReveal.choices,
+    legacy: next.legacy,
+    personalGoals: goalResults,
+    quarterResolutions: structuredClone(next.quarterSession?.resolvedQuarters ?? []),
+    eventHistory: (next.eventHistory || []).filter((item) => item.year === next.year).map((item) => ({ ...item })),
+    editorial: { mood: yearPowerDelta > 2 ? 'iyimser' : yearPowerDelta < -2 ? 'k?t?mser' : 'temkinli', line: yearPowerDelta > 2 ? 'Ba?kentte r?zg?r h?k?metin arkas?nda esiyor; muhalefet savunmada.' : yearPowerDelta < -2 ? 'Koridorlarda erken se?im dedikodular? dola??yor; koalisyon sars?nt?da.' : 'Ba?kentte dengeler yerinde; g?zler gelecek y?la ?evrildi.', topCareer: next.legacy?.topCareer ?? null },
   };
 
   next.history.push({
@@ -2064,10 +2101,10 @@ function normalizePresidentElection(state) {
   return pe;
 }
 
-export function createLobbyGame({ countryId = 'tr', playerCount = 6, hostName = 'Oyuncu 1', hostAvatar = 'president', roomCode = null } = {}) {
+export function createLobbyGame({ countryId = 'tr', playerCount = 6, hostName = 'Oyuncu 1', hostAvatar = 'president', roomCode = null, mode = null, guided = null, policyTextSlots = null } = {}) {
   const count = Math.max(3, Math.min(6, Number(playerCount) || 6));
   const names = Array.from({ length: count }, (_, i) => (i === 0 ? (hostName?.trim() || 'Oyuncu 1') : ''));
-  const state = createGame({ countryId, playerCount: count, playerNames: names.map((n, i) => n || `Oyuncu ${i + 1}`) });
+  const state = createGame({ countryId, playerCount: count, playerNames: names.map((n, i) => n || `Oyuncu ${i + 1}`), mode, guided, policyTextSlots });
   state.phase = 'lobby';
   state.lobby = {
     capacity: count,
@@ -2125,8 +2162,8 @@ export function joinLobby(state, { name, avatar } = {}) {
   return next;
 }
 
-export function createHostedLobby({ countryId = 'tr', playerCount = 6, hostName = 'Oyuncu 1', hostAvatar = 'president', roomCode = null } = {}) {
-  const state = createLobbyGame({ countryId, playerCount, hostName, hostAvatar, roomCode });
+export function createHostedLobby({ countryId = 'tr', playerCount = 6, hostName = 'Oyuncu 1', hostAvatar = 'president', roomCode = null, mode = null, guided = null, policyTextSlots = null } = {}) {
+  const state = createLobbyGame({ countryId, playerCount, hostName, hostAvatar, roomCode, mode, guided, policyTextSlots });
   const safeHostName = (hostName || '').trim() || 'Oyuncu 1';
   const safeHostAvatar = AVATAR_PRESETS.includes(hostAvatar) ? hostAvatar : 'president';
   state.lobby.slots.forEach((slot, idx) => {
@@ -3140,6 +3177,7 @@ export function getPlayerVisibleState(state, viewerId = null) {
       masked: true,
       decisions,
       policyTexts,
+      policyDrafts: (view.quarterSession.policyDrafts && typeof view.quarterSession.policyDrafts === 'object' && view.quarterSession.policyDrafts[viewerId]) ? { [viewerId]: view.quarterSession.policyDrafts[viewerId] } : {},
       decisionCountTotal: Object.keys(allDecisions).length,
       policyCountByPlayer: Object.fromEntries(Object.entries(allPolicyTexts).map(([id, entries]) => [id, Array.isArray(entries) ? entries.length : 0])),
       hiddenChoiceCount: Object.keys(allDecisions).length - Object.keys(decisions).length,
@@ -3176,7 +3214,70 @@ export function getPlayerVisibleState(state, viewerId = null) {
 export const QUARTERS_PER_YEAR = 4;
 export const QUARTER_DECISION_COUNT = 10;
 export const POLICY_TEXT_SLOTS = 3;
+export const POLICY_EVALUATED_SLOTS = 1;
 
+export const GAME_MODES = {
+  quick:    { id:'quick',    label:'Hızlı',   description:'2 yıl • 1 politika metni • rehberli', termYears:2, policyTextSlots:1, guided:true },
+  standard: { id:'standard', label:'Standart', description:'4 yıl • 3 politika metni • 10 karar/çeyrek', termYears:4, policyTextSlots:3, guided:false },
+  epic:     { id:'epic',     label:'Uzun',    description:'6 yıl • 3 politika metni • 10 karar/çeyrek', termYears:6, policyTextSlots:3, guided:false },
+};
+export const GAME_MODE_IDS = ['quick','standard','epic'];
+
+
+export const QUARTER_THEMES = [
+  { id:'budget',   label:'Bütçe Sıkışıklığı', desc:'Hazine kasası daralıyor; bütçe ve faiz kararları öne çıkıyor.', focusSeats:['treasury'] },
+  { id:'crisis',   label:'Kriz Masası',       desc:'Sokak ve piyasa gerilimi yüksek; güvenlik ve ekonomi aynı anda masada.', focusSeats:['interior','treasury'] },
+  { id:'election', label:'Seçim Öncesi',      desc:'Kameralar açık, vaatler büyük; halk desteği her kararı etkiler.', focusSeats:['president','education'] },
+  { id:'diplomacy',label:'Diplomasi Turu',    desc:'Dış temaslar yoğun; dış borç ve ticaret dengesi öne çıkıyor.', focusSeats:['foreign','trade'] },
+  { id:'reform',   label:'Reform Gündemi',    desc:'Değişim talebi yükseliyor; eğitim ve sanayi yatırımları konuşuluyor.', focusSeats:['education','trade'] },
+];
+export const QUARTER_EVENT_CARDS = [
+  { id:'ev_civil',   title:'Memur Zamları', desc:'Kamu çalışanları zam talep ediyor.', options:[{id:'give',label:'Zam ver',effects:{budget:-1.5,support:2,social:1},baraj:1},{id:'limit',label:'Sınırlı tut',effects:{budget:0.5,support:-1},baraj:-1},{id:'freeze',label:'Dondur',effects:{budget:1.2,support:-3,social:-1},baraj:-2}]},
+  { id:'ev_energy',  title:'Enerji Şoku', desc:'İthal enerji fiyatı sıçradı.', options:[{id:'subsidy',label:'Sübvanse et',effects:{budget:-1.8,inflation:-0.4,support:2},baraj:1},{id:'pass',label:'Fiyatlara yansıt',effects:{inflation:1.2,support:-2,budget:0.4},baraj:-2},{id:'save',label:'Tasarruf paketi',effects:{gdp:-0.3,budget:0.6,support:-1},baraj:0}]},
+  { id:'ev_protest', title:'Sokak Gösterileri', desc:'Büyük şehirlerde protestolar büyüyor.', options:[{id:'dialogue',label:'Diyalog kur',effects:{support:1,social:1.5},baraj:1},{id:'firm',label:'Sert dur',effects:{support:-1,social:-1.5,loyalty:1},baraj:-1},{id:'mix',label:'Karma yaklaşım',effects:{support:0.5,social:0.2},baraj:0}]},
+  { id:'ev_export',  title:'İhracat Fırsatı', desc:'Komşu pazar kapısı açıldı.', options:[{id:'push',label:'Hızla destekle',effects:{gdp:0.8,budget:0.4,support:1},baraj:2},{id:'slow',label:'Temkinli git',effects:{gdp:0.3,budget:0.2},baraj:0},{id:'protect',label:'İç piyasayı koru',effects:{inflation:-0.2,support:0.5,gdp:-0.2},baraj:-1}]},
+  { id:'ev_scandal', title:'Yolsuzluk İddiası', desc:'Basın bir bakanlığa yakın dosya ortaya attı.', options:[{id:'probe',label:'Soruşturma aç',effects:{support:1,social:0.5,loyalty:-1},baraj:1},{id:'defend',label:'Savun',effects:{loyalty:1,support:-2,social:-1},baraj:-2},{id:'silent',label:'Sessiz kal',effects:{support:-0.5},baraj:-1}]},
+  { id:'ev_drought', title:'Kuraklık', desc:'Gıda fiyatlarını vuracak kuraklık riski arttı.', options:[{id:'aid',label:'Çiftçiye destek',effects:{budget:-1.2,support:1.5,inflation:-0.2},baraj:1},{id:'import',label:'İthalat aç',effects:{budget:-0.6,inflation:-0.4,gdp:-0.1},baraj:0},{id:'wait',label:'Bekle-gör',effects:{inflation:0.8,support:-1.5},baraj:-2}]},
+];
+function hashSeed(input) { let h = 2166136261; const str = String(input ?? ''); for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; }
+export function resolveGameRules({ mode = null, termYears = null, policyTextSlots = null, guided = null, countryTermYears = null } = {}) {
+  const modeId = GAME_MODES[mode] ? mode : 'standard';
+  const preset = GAME_MODES[modeId];
+  const explicitYears = Number(termYears);
+  const years = Number.isFinite(explicitYears) && explicitYears >= 1 ? Math.round(explicitYears) : (mode ? preset.termYears : (countryTermYears ?? TERM_YEARS));
+  const explicitSlots = Number(policyTextSlots);
+  const slots = (policyTextSlots !== null && policyTextSlots !== undefined && policyTextSlots !== '' && Number.isFinite(explicitSlots)) ? Math.max(1, Math.min(3, Math.round(explicitSlots))) : preset.policyTextSlots;
+  return { mode: modeId, label: preset.label, termYears: years, policyTextSlots: slots, guided: typeof guided === 'boolean' ? guided : preset.guided, eventCards: true, leakTeasers: true, riskPreview: true, quickPass: true };
+}
+export function ensureGameRules(state) {
+  if (!state || typeof state !== 'object') return null;
+  const existing = state.rules && typeof state.rules === 'object' ? state.rules : {};
+  const modeId = GAME_MODES[existing.mode] ? existing.mode : 'standard';
+  const preset = GAME_MODES[modeId];
+  const slotsRaw = Number(existing.policyTextSlots);
+  const slots = Number.isFinite(slotsRaw) ? Math.max(1, Math.min(3, Math.round(slotsRaw))) : preset.policyTextSlots;
+  const yearsRaw = Number(state.termYears ?? existing.termYears);
+  state.rules = { mode: modeId, label: preset.label, termYears: Number.isFinite(yearsRaw) && yearsRaw >= 1 ? Math.round(yearsRaw) : preset.termYears, policyTextSlots: slots, guided: typeof existing.guided === 'boolean' ? existing.guided : preset.guided, eventCards: existing.eventCards !== false, leakTeasers: existing.leakTeasers !== false, riskPreview: existing.riskPreview !== false, quickPass: existing.quickPass !== false };
+  return state.rules;
+}
+export function getPolicyTextSlots(state) { const raw = Number(state?.rules?.policyTextSlots); if (Number.isFinite(raw)) return Math.max(1, Math.min(3, Math.round(raw))); return 3; }
+export function isGuidedMode(state) { return typeof state?.rules?.guided === 'boolean' ? state.rules.guided : Boolean(GAME_MODES[state?.rules?.mode]?.guided); }
+export function getQuarterTheme(state, year = state?.year ?? 1, quarter = state?.quarterSession?.quarter ?? 1) { const rules = ensureGameRules(state || {}); const y = Math.max(1, Number(year) || 1); const q = Math.max(1, Math.min(QUARTERS_PER_YEAR, Number(quarter) || 1)); const idx = Math.abs((y - 1) * QUARTERS_PER_YEAR + (q - 1) + (rules.mode === 'epic' ? 1 : 0)) % QUARTER_THEMES.length; return QUARTER_THEMES[idx]; }
+function pickQuarterEventCard(state, year, quarter) { const seed = hashSeed(`${state?.id || state?.shuffleSeed || 'game'}:${year}:${quarter}`); const card = QUARTER_EVENT_CARDS[seed % QUARTER_EVENT_CARDS.length]; return { id: card.id, title: card.title, desc: card.desc, options: card.options.map((o) => ({ ...o, effects: { ...(o.effects || {}) } })) }; }
+const SEAT_GOAL_META = { treasury: { key: 'inflation', direction: 'down', label: 'Enflasyonu düşür', delta: -3 }, trade: { key: 'gdp', direction: 'up', label: 'GSYH büyümesini artır', delta: 1.2 }, interior: { key: 'social', direction: 'up', label: 'Sosyal huzuru yükselt', delta: 5 }, foreign: { key: 'budget', direction: 'up', label: 'Bütçe dengesini iyileştir', delta: 2 }, education: { key: 'support', direction: 'up', label: 'Halk desteğini artır', delta: 5 }, president: { key: 'support', direction: 'up', label: 'Halk desteğini koru', delta: 4 } };
+function round1(n) { return Math.round((Number(n) || 0) * 10) / 10; }
+function clamp(v, min, max) { return Math.min(max, Math.max(min, v)); }
+export function getCareerTitle(points = 0) { if (points >= 45) return 'Devlet Adamı'; if (points >= 28) return 'Kriz Çözücü'; if (points >= 14) return 'Güvenilir Bakan'; return 'Çaylak'; }
+function ensureCareer(player) { if (!player || typeof player !== 'object') return { points: 0, title: 'Çaylak', records: [] }; if (!player.career || typeof player.career !== 'object') { player.career = { points: 0, title: 'Çaylak', records: [] }; } if (!Number.isFinite(Number(player.career.points))) player.career.points = 0; if (typeof player.career.title !== 'string' || !player.career.title) player.career.title = getCareerTitle(player.career.points); if (!Array.isArray(player.career.records)) player.career.records = []; return player.career; }
+export function createPersonalGoals(state) { const goals = {}; for (const player of state?.players || []) { if (!player?.id) continue; const seatId = player.primarySeatId || (player.seatIds || [])[0] || 'president'; const meta = SEAT_GOAL_META[seatId] || SEAT_GOAL_META.president; const start = Number(state?.yearStartIndicators?.[meta.key] ?? state?.indicators?.[meta.key] ?? 0); const target = round1(start + meta.delta); goals[player.id] = { playerId: player.id, seatId, key: meta.key, direction: meta.direction, target, title: meta.label, desc: `${meta.label}: ${meta.direction == 'down' ? 'hedef ≤' : 'hedef ≥'} ${target}`, reward: { capital: 1, careerPoints: 10 }, startValue: round1(start), status: 'active' }; } return goals; }
+export function evaluatePersonalGoals(state) { const goals = state?.personalGoals && typeof state.personalGoals === 'object' ? state.personalGoals : {}; const results = []; for (const [playerId, goal] of Object.entries(goals)) { const current = Number(state?.indicators?.[goal.key]); const start = Number(goal.startValue ?? current); const target = Number(goal.target ?? current); let progress = 0; if (goal.direction === 'down') { const span = Math.max(0.1, start - target); progress = clamp((start - current) / span, 0, 1); } else { const span = Math.max(0.1, target - start); progress = clamp((current - start) / span, 0, 1); } const completed = goal.direction === 'down' ? current <= target : current >= target; results.push({ playerId, seatId: goal.seatId, key: goal.key, title: goal.title, target, current: round1(current), progress: Math.round(progress * 100), completed, reward: goal.reward || { capital: 1, careerPoints: 10 } }); } return results; }
+export function buildLegacySummary(state) { const players = (state?.players || []).map((player) => { const career = ensureCareer(player); return { playerId: player.id, name: player.name, seatId: player.primarySeatId || null, title: career.title, points: career.points, records: career.records.slice(-4) }; }); const top = [...players].sort((a, b) => b.points - a.points || a.playerId.localeCompare(b.playerId))[0] || null; return { topCareer: top, players }; }
+const QUARTER_TIPS = ['Her çeyrekte önce olay kartına bak, sonra kararlarını ver.','Seçenek üzerindeki etki özeti riskleri tahmin etmene yardım eder.','Politika metnini kısa ama somut yaz; AI yoksa yerel motor yine değerlendirebilir.','Gizli kararlar yıl sonu gazetesinde açılır; ittifak kurarken buna göre plan yap.'];
+export function getGuidanceTips(state) { const q = state?.quarterSession; if (!q) return QUARTER_TIPS.slice(0, 2); const tips = []; if (!q.event?.chosenOptionId) tips.push(QUARTER_TIPS[0]); const progress = getQuarterProgress(state); if ((progress?.decisionCount ?? 0) < (progress?.decisionTotal ?? 0)) tips.push('Kalan karar kartlarını tamamla; çözümlenecekler listesi yukarıda görünüyor.'); if ((progress?.policyCount ?? 0) < (progress?.policyTotalNeeded ?? 0)) tips.push(QUARTER_TIPS[2]); tips.push(QUARTER_TIPS[3]); return tips.slice(0, 3); }
+export function getPolicySuggestions(seatId) { const common = ['Halkın gündelik yükünü hafifletecek somut ve ölçülebilir bir adım atacağız.','Bu çeyrekte şeffaf raporlama ve denetim mekanizmasını güçlendireceğiz.']; const bySeat = { treasury: ['Enflasyonu düşürmek için hedefli harcama kısıntısı ve fiyat takibi uygulayacağız.','Gelir adaletini koruyarak vergi kaçağını azaltacağız.'], trade: ['İhracatı destekleyen ama iç piyasayı boş bırakmayan dengeli teşvik vereceğiz.','KOBİ finansmanına erişimi hızlandıracağız.'], interior: ['Sosyal huzuru koruyan ölçülü güvenlik ve yerel diyalog mekanizması kuracağız.','Afet ve kriz koordinasyonunu güçlendireceğiz.'], foreign: ['Dış finansman maliyetini düşürecek diplomatik temasları hızlandıracağız.','Bölgesel işbirliğiyle ticaret koridorlarını genişleteceğiz.'], education: ['Okul erişimini ve öğretmen desteğini artıran paket uygulayacağız.','Sosyal yardımda hedeflemeyi iyileştirip israfı azaltacağız.'], president: ['Koalisyon içi güveni artıran şeffaf bir yol haritası paylaşacağız.','Kriz iletişimini sadeleştirip vatandaşın gündelik sorunlarına odaklanacağız.'] }; return [...(bySeat[seatId] || []), ...common].slice(0, 3); }
+const OPTION_RISK_LABELS = { low: 'Düşük risk', medium: 'Orta risk', high: 'Yüksek risk' };
+export function getOptionRisk(option = {}) { const effects = option.effects || {}; let score = 0; for (const [k, v] of Object.entries(effects)) { const n = Number(v) || 0; if (k === 'inflation') score += Math.max(0, n) * 1.2 + Math.max(0, -n) * 0.1; else if (k === 'support' || k === 'social' || k === 'gdp' || k === 'budget') score += Math.max(0, -n) * 1.1; else score += Math.abs(n) * 0.2; } if (Math.abs(Number(option.baraj) || 0) >= 4) score += 1.5; const level = score >= 3.5 ? 'high' : score >= 1.5 ? 'medium' : 'low'; return { level, label: OPTION_RISK_LABELS[level], score: round1(score) }; }
+export function getQuarterLeakTeaser(state, viewerId = null) { const q = state?.quarterSession; if (!q || q.resolved) return null; const hidden = (q.hiddenChoiceCount || 0) + (q.hiddenPolicyWriterCount || 0); if (hidden > 0) return `Kulis: ${hidden} hamle kapalı zarfta. Yıl sonunda açılacak.`; const total = QUARTER_DECISION_DEFS.length; const done = Object.keys(q.decisions || {}).length; if (done > 0 && done < total) return `Kulis: Kabine kararlarının ${done}/${total}'ü verildi; bazı bakanlar hâlâ tereddütlü.`; return null; }
 export const QUARTER_DECISION_DEFS = [
   {
     id: 'q01_budget_line',
@@ -3290,8 +3391,11 @@ export const QUARTER_DECISION_DEFS = [
   },
 ];
 
-function defaultQuarterSession(year) {
-  return { year, quarter: 1, decisions: {}, policyTexts: {}, resolved: false, resolvedQuarters: [] };
+function defaultQuarterSession(year, state = null, quarter = 1) {
+  const qNum = Math.max(1, Math.min(QUARTERS_PER_YEAR, Number(quarter) || 1));
+  const theme = getQuarterTheme(state || { year, rules: { mode: 'standard' } }, year, qNum);
+  const event = (state?.rules?.eventCards === false) ? null : { card: pickQuarterEventCard(state, year, qNum), chosenOptionId: null, chosenBy: null, chosenLabel: null, resolved: false };
+  return { year, quarter: qNum, decisions: {}, policyTexts: {}, policyDrafts: {}, event, theme, resolved: false, resolvedQuarters: [], lastResolution: null };
 }
 
 export function ensureQuarterSession(state) {
@@ -3299,7 +3403,7 @@ export function ensureQuarterSession(state) {
   const existing = state.quarterSession && typeof state.quarterSession === 'object' ? state.quarterSession : {};
   const year = state.year ?? existing.year ?? 1;
   if (existing.year !== year) {
-    state.quarterSession = defaultQuarterSession(year);
+    state.quarterSession = defaultQuarterSession(year, state, 1);
     return state.quarterSession;
   }
   const next = {
@@ -3307,9 +3411,18 @@ export function ensureQuarterSession(state) {
     quarter: Math.max(1, Math.min(QUARTERS_PER_YEAR, Number(existing.quarter) || 1)),
     decisions: existing.decisions && typeof existing.decisions === 'object' ? existing.decisions : {},
     policyTexts: existing.policyTexts && typeof existing.policyTexts === 'object' ? existing.policyTexts : {},
+    policyDrafts: existing.policyDrafts && typeof existing.policyDrafts === 'object' ? existing.policyDrafts : {},
     resolved: Boolean(existing.resolved),
     resolvedQuarters: Array.isArray(existing.resolvedQuarters) ? existing.resolvedQuarters : [],
   };
+  next.theme = (existing.theme && typeof existing.theme === 'object') ? existing.theme : getQuarterTheme(state, year, next.quarter);
+  if (state?.rules?.eventCards === false) {
+    next.event = null;
+  } else if (existing.event && typeof existing.event === 'object' && existing.event.card) {
+    next.event = { ...existing.event };
+  } else {
+    next.event = { card: pickQuarterEventCard(state, year, next.quarter), chosenOptionId: null, chosenBy: null, chosenLabel: null, resolved: false };
+  }
   if (Number.isFinite(existing.decisionCountTotal)) next.decisionCountTotal = existing.decisionCountTotal;
   if (existing.policyCountByPlayer && typeof existing.policyCountByPlayer === 'object') {
     next.policyCountByPlayer = { ...existing.policyCountByPlayer };
@@ -3392,6 +3505,7 @@ export function getQuarterEligibleWriters(state) {
 
 export function getQuarterProgress(state) {
   const q = ensureQuarterSession(state);
+  const slots = getPolicyTextSlots(state);
   const decisionCount = Number.isFinite(q.decisionCountTotal) ? q.decisionCountTotal : Object.keys(q.decisions).length;
   const writers = getQuarterEligibleWriters(state);
   const policyCounts = Object.fromEntries(
@@ -3400,15 +3514,16 @@ export function getQuarterProgress(state) {
       Number.isFinite(q.policyCountByPlayer?.[p.id]) ? q.policyCountByPlayer[p.id] : (q.policyTexts[p.id] || []).length,
     ]),
   );
-  const allPoliciesDone = writers.every((p) => (policyCounts[p.id] ?? 0) >= POLICY_TEXT_SLOTS);
+  const allPoliciesDone = writers.every((p) => (policyCounts[p.id] ?? 0) >= getPolicyTextSlots(state));
   const allDecisionsDone = decisionCount >= QUARTER_DECISION_COUNT && QUARTER_DECISION_DEFS.every((def) => Number.isFinite(q.decisionCountTotal) ? true : Boolean(q.decisions[def.id]));
   return {
     year: q.year,
     quarter: q.quarter,
     decisionCount,
     decisionTotal: QUARTER_DECISION_COUNT,
+    policySlots: slots,
     policyCounts,
-    policyTotalNeeded: writers.length * POLICY_TEXT_SLOTS,
+    policyTotalNeeded: writers.length * getPolicyTextSlots(state),
     policyCount: Object.values(policyCounts).reduce((sum, n) => sum + n, 0),
     allDecisionsDone,
     allPoliciesDone,
@@ -3782,7 +3897,7 @@ function applyPolicyTextSubmission(state, actorId, clean, evaluated, { evaluatio
   const q = ensureQuarterSession(next);
   if (q.resolved) fail('Bu çeyrek zaten çözümlendi; sonraki çeyreğe geç.');
   if (!Array.isArray(q.policyTexts[actorId])) q.policyTexts[actorId] = [];
-  if (q.policyTexts[actorId].length >= POLICY_TEXT_SLOTS) fail(`Her oyuncu çeyrek başına en fazla ${POLICY_TEXT_SLOTS} politika metni yazabilir.`);
+  if (q.policyTexts[actorId].length >= getPolicyTextSlots(state)) fail(`Her oyuncu çeyrek başına en fazla ${getPolicyTextSlots(state)} politika metni yazabilir.`);
   const player = getPlayer(next, actorId);
   const seatId = player.primarySeatId ?? player.seatIds[0];
   const slot = q.policyTexts[actorId].length + 1;
@@ -3815,7 +3930,7 @@ function applyPolicyTextSubmission(state, actorId, clean, evaluated, { evaluatio
   });
   pushLog(
     next,
-    `Politika yazısı ${slot}/${POLICY_TEXT_SLOTS} kaydedildi (${player.name}). İçerik yıl sonuna kadar gizli.`,
+    `Politika yazısı ${slot}/${getPolicyTextSlots(state)} kaydedildi (${player.name}). İçerik yıl sonuna kadar gizli.`,
     'info',
     { playerId: actorId, seatId },
   );
@@ -3830,6 +3945,36 @@ function preparePolicySubmission(state, actorId, text) {
   if (!Array.isArray(player.seatIds) || player.seatIds.length === 0) fail('Sadece bakanlar ve Cumhurbaşkanı politika metni yazabilir.');
   const clean = String(text ?? '').trim();
   return { player, clean, seatId: player.primarySeatId ?? player.seatIds[0] };
+}
+
+export function chooseQuarterEvent(state, actorId, optionId) {
+  ensureParliamentPhase(state);
+  const next = clone(state);
+  const q = ensureQuarterSession(next);
+  if (q.resolved) throw new Error('[K?RS? \'96] Bu ?eyrek zaten ??z?mlendi.');
+  const player = getPlayer(next, actorId);
+  if (!player) throw new Error('[K?RS? \'96] Oyuncu bulunamad?.');
+  if (!q.event?.card) q.event = { card: pickQuarterEventCard(next, q.year, q.quarter), chosenOptionId: null, chosenBy: null, chosenLabel: null, resolved: false };
+  if (q.event.chosenOptionId) return next;
+  const option = (q.event.card.options || []).find((o) => o.id === optionId);
+  if (!option) throw new Error('[K?RS? \'96] Ge?ersiz olay se?ene?i.');
+  q.event.chosenOptionId = option.id;
+  q.event.chosenBy = actorId;
+  q.event.chosenLabel = option.label;
+  pushLog(next, `${player.name} olay kart?na yan?t verdi: ${option.label}.`, 'info');
+  return next;
+}
+
+export function savePolicyDraft(state, playerId, text) {
+  ensureParliamentPhase(state);
+  const next = clone(state);
+  const q = ensureQuarterSession(next);
+  const player = getPlayer(next, playerId);
+  if (!player) throw new Error('[K?RS? \'96] Oyuncu bulunamad?.');
+  const clean = String(text ?? '').slice(0, 600);
+  if (!q.policyDrafts || typeof q.policyDrafts !== 'object') q.policyDrafts = {};
+  q.policyDrafts[playerId] = clean;
+  return next;
 }
 
 export function submitPolicyText(state, actorId, text, { aiHook = null } = {}) {
@@ -3851,7 +3996,7 @@ export async function submitPolicyTextAsync(state, actorId, text, { aiHook = nul
   const q = ensureQuarterSession(preview);
   if (q.resolved) fail('Bu çeyrek zaten çözümlendi; sonraki çeyreğe geç.');
   const existingEntries = Array.isArray(q.policyTexts[actorId]) ? q.policyTexts[actorId] : [];
-  if (existingEntries.length >= POLICY_TEXT_SLOTS) fail(`Her oyuncu çeyrek başına en fazla ${POLICY_TEXT_SLOTS} politika metni yazabilir.`);
+  if (existingEntries.length >= getPolicyTextSlots(state)) fail(`Her oyuncu çeyrek başına en fazla ${getPolicyTextSlots(state)} politika metni yazabilir.`);
   const texts = [...existingEntries.map((entry) => entry.text), clean];
   const evaluated = await evaluatePolicyTextAsync(clean, seatId, aiHook, {
     texts,
@@ -3880,15 +4025,28 @@ function runQuarterResolution(state, { aiHook = null, precomputed = null } = {})
       totalEffects[key] = Math.round(((totalEffects[key] ?? 0) + value * scale) * 10) / 10;
     }
   };
+  const decisionBreakdown = [];
   for (const def of QUARTER_DECISION_DEFS) {
     const choice = q.decisions[def.id];
     const option = def.options.find((o) => o.id === choice?.optionId);
     if (!option) continue;
     addEffect(option.effects, 1);
     totalBaraj += option.baraj ?? 0;
+    decisionBreakdown.push({ stepId: def.id, seatId: def.seatId, title: def.title, optionId: option.id, label: option.label, effects: { ...(option.effects || {}) }, baraj: option.baraj ?? 0 });
     const seatMetrics = next.ministerMetrics[def.seatId];
     if (seatMetrics) {
       seatMetrics.publicSupport = clampPercent(seatMetrics.publicSupport + (option.effects?.support ?? 0) * 1.2 + (option.effects?.social ?? 0) * 0.3);
+    }
+  }
+  let eventSummary = null;
+  if (q.event?.chosenOptionId) {
+    const chosen = (q.event.card?.options || []).find((option) => option.id === q.event.chosenOptionId);
+    if (chosen) {
+      addEffect(chosen.effects, 1);
+      totalBaraj += chosen.baraj ?? 0;
+      eventSummary = { id: q.event.card.id, title: q.event.card.title, optionId: chosen.id, label: chosen.label, effects: { ...(chosen.effects || {}) }, baraj: chosen.baraj ?? 0 };
+      if (!Array.isArray(next.eventHistory)) next.eventHistory = [];
+      next.eventHistory.push({ year: q.year, quarter: q.quarter, ...eventSummary, chosenBy: q.event.chosenBy ?? null });
     }
   }
   const policyDetails = [];
@@ -3939,6 +4097,10 @@ function runQuarterResolution(state, { aiHook = null, precomputed = null } = {})
     year: q.year,
     quarter: q.quarter,
     decisionCount: QUARTER_DECISION_COUNT,
+    decisionBreakdown,
+    event: eventSummary,
+    theme: q.theme?.id ?? null,
+    themeLabel: q.theme?.label ?? null,
     policyTextCount: policyDetails.length,
     evaluatedPolicyTextCount,
     aiEvaluationCount,
@@ -4041,15 +4203,10 @@ export function advanceQuarter(state) {
   const q = ensureQuarterSession(next);
   if (!q.resolved) fail('Önce mevcut çeyreği çözümle.');
   if (q.quarter >= QUARTERS_PER_YEAR) fail('Yılın son çeyreği tamamlandı.');
-  next.quarterSession = {
-    year: next.year,
-    quarter: q.quarter + 1,
-    decisions: {},
-    policyTexts: {},
-    resolved: false,
-    resolvedQuarters: [...q.resolvedQuarters],
-  };
-  pushLog(next, `${next.quarterSession.quarter}. çeyrek açıldı.`, 'info');
+  const nextSession = defaultQuarterSession(next.year, next, q.quarter + 1);
+  nextSession.resolvedQuarters = [...q.resolvedQuarters];
+  next.quarterSession = nextSession;
+  pushLog(next, `${nextSession.quarter}. çeyrek açıldı. Gündem: ${nextSession.theme?.label || 'Genel'}.`, 'info');
   return next;
 }
 
@@ -4087,7 +4244,7 @@ export function getQuarterView(state, viewerId = null) {
         seat: SEAT_MAP[def.seatId],
         title: def.title,
         prompt: def.prompt,
-        options: def.options.map((option) => ({ ...option, effects: { ...(option.effects || {}) } })),
+        options: def.options.map((option) => ({ ...option, effects: { ...(option.effects || {}) }, risk: getOptionRisk(option) })),
         chosen: choice ? { optionId: choice.optionId, label: choice.label } : null,
         decided: Boolean(choice),
       };
@@ -4116,6 +4273,13 @@ export function getQuarterView(state, viewerId = null) {
     resolved: q.resolved,
     resolution,
     sealedUntilYearEnd: state.fogOfWar?.sealed !== false,
+    theme: q.theme ?? null,
+    event: q.event ?? null,
+    policySlots: progress.policySlots,
+    policyDraft: typeof q.policyDrafts?.[viewerId] === 'string' ? q.policyDrafts[viewerId] : '',
+    leakTeaser: state?.rules?.leakTeasers !== false ? getQuarterLeakTeaser(state, viewerId) : null,
+    myGoal: viewerId ? (state.personalGoals?.[viewerId] ?? null) : null,
+    guided: isGuidedMode(state),
   };
 }
 

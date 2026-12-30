@@ -89,6 +89,37 @@ export default function NewspaperScene({ game, onAdvance }) {
               </h2>
               <p className="mt-3 border-l-4 border-brick pl-3 font-elite text-[17px] leading-snug text-ink/85 sm:text-xl">{paper.subhead}</p>
 
+              {(paper.editorial?.line || paper.legacy?.topCareer) && (
+                <div className="mt-3 border-2 border-ink/15 bg-paper/70 p-2">
+                  {paper.editorial?.line && <p className="font-typewriter text-[13px] leading-snug text-ink/80">Editoryal: {paper.editorial.line}</p>}
+                  {paper.legacy?.topCareer && <p className="mt-1 font-pixel text-[7px] uppercase tracking-wider text-muted">D?nemin y?kseleni: {paper.legacy.topCareer.name} ? {paper.legacy.topCareer.title}</p>}
+                </div>
+              )}
+
+              {Array.isArray(paper.personalGoals) && paper.personalGoals.length > 0 && (
+                <div className="mt-3 border-2 border-ink/15 bg-white/60 p-2">
+                  <p className="font-pixel text-[7px] uppercase tracking-wider text-muted">Ki?isel Hedefler</p>
+                  <div className="mt-1 flex flex-wrap gap-2">
+                    {paper.personalGoals.map((g) => (
+                      <span key={g.playerId} className={`border px-2 py-1 font-body text-[12px] ${g.completed ? 'border-green-700/40 bg-green-100 text-green-900' : 'border-ink/20 bg-paper text-ink/75'}`}>
+                        {g.title}: {g.completed ? 'Tamamland?' : `%${g.progress}`}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {Array.isArray(paper.eventHistory) && paper.eventHistory.length > 0 && (
+                <div className="mt-3 border-2 border-ink/15 bg-white/60 p-2">
+                  <p className="font-pixel text-[7px] uppercase tracking-wider text-muted">Y?l?n Olaylar?</p>
+                  <div className="mt-1 space-y-1">
+                    {paper.eventHistory.slice(-4).map((ev, i) => (
+                      <p key={ev.id || i} className="font-body text-[12px] text-ink/80">?{ev.quarter}: {ev.title} ? {ev.label}</p>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               <div className="mt-auto grid gap-2 pt-4 sm:grid-cols-3">
                 <div className="border-2 border-ink bg-white/35 px-2.5 py-2">
                   <div className="font-news text-xs font-bold uppercase tracking-wider text-ink/55">En Güçlü Kalem</div>

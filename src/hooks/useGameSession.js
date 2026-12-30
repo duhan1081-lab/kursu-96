@@ -294,6 +294,9 @@ export default function useGameSession() {
         countryId: setup.countryId,
         playerCount: Number(setup.playerCount),
         playerNames: [...setup.playerNames],
+        mode: setup.mode || 'standard',
+        guided: Boolean(setup.guided),
+        policyTextSlots: setup.policyTextSlots ?? null,
       };
       try {
         window.localStorage.setItem(SETUP_KEY, JSON.stringify(cleanSetup));
@@ -331,16 +334,19 @@ export default function useGameSession() {
         hostAvatar,
         roomCode: code,
         playerNames: names,
+        mode: setup.mode || 'standard',
+        guided: Boolean(setup.guided),
+        policyTextSlots: setup.policyTextSlots ?? null,
       };
       try {
         window.localStorage.setItem(
           SETUP_KEY,
-          JSON.stringify({ countryId: cleanSetup.countryId, playerCount: cleanSetup.playerCount, playerNames: cleanSetup.playerNames }),
+          JSON.stringify({ countryId: cleanSetup.countryId, playerCount: cleanSetup.playerCount, playerNames: cleanSetup.playerNames, mode: cleanSetup.mode, guided: cleanSetup.guided, policyTextSlots: cleanSetup.policyTextSlots }),
         );
       } catch {
         // ignore
       }
-      setSavedSetup({ countryId: cleanSetup.countryId, playerCount: cleanSetup.playerCount, playerNames: cleanSetup.playerNames });
+      setSavedSetup({ countryId: cleanSetup.countryId, playerCount: cleanSetup.playerCount, playerNames: cleanSetup.playerNames, mode: cleanSetup.mode, guided: cleanSetup.guided, policyTextSlots: cleanSetup.policyTextSlots });
 
       const next = createHostedLobby({
         countryId: cleanSetup.countryId,
@@ -348,6 +354,9 @@ export default function useGameSession() {
         hostName: cleanSetup.hostName,
         hostAvatar: cleanSetup.hostAvatar,
         roomCode: code,
+        mode: cleanSetup.mode,
+        guided: cleanSetup.guided,
+        policyTextSlots: cleanSetup.policyTextSlots,
       });
 
       // Online room: only Slot 1 (host) is filled; others stay empty silhouettes.

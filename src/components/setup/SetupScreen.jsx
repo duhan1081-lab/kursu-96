@@ -70,6 +70,8 @@ const AVATAR_LABELS = { president:'Lider', treasury:'Hazine', trade:'Ticaret', i
 export default function SetupScreen({ onStart, onStartLobby, initialSetup, onOpenHelp, room, onHostRoom, onJoinRoom, onLeaveRoom }) {
   const [countryId, setCountryId] = useState(initialSetup?.countryId ?? 'tr');
   const [playerCount, setPlayerCount] = useState(initialSetup?.playerCount ?? 6);
+  const [mode, setMode] = useState(initialSetup?.mode ?? 'standard');
+  const [guided, setGuided] = useState(Boolean(initialSetup?.guided));
   const [names, setNames] = useState(() => {
     const base = [...DEFAULT_NAMES];
     (initialSetup?.playerNames ?? []).forEach((name, index) => {
@@ -99,6 +101,9 @@ export default function SetupScreen({ onStart, onStartLobby, initialSetup, onOpe
     hostName: (names[0] || '').trim() || DEFAULT_NAMES[0],
     hostAvatar: avatars[0],
     roomCode: room?.code ?? null,
+    mode,
+    guided,
+    policyTextSlots: mode === 'quick' ? 1 : 3,
   });
 
   const handleHostRoom = async () => {
