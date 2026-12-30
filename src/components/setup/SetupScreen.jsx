@@ -204,13 +204,11 @@ export default function SetupScreen({ onStart, onStartLobby, initialSetup, onOpe
                 Beş ülke. Altı koltuk. Tek ortak baraj. Gazeteler hazır, kameralar açık.
               </p>
             </div>
-            <p className="mt-4 max-w-2xl text-[15px] leading-relaxed text-paper/80">
-              Discord’da sesli konuşurken ekranı paylaşın; kararlarınızı eşzamanlı ve gizli verin. <strong className="font-semibold text-paper">Cumhurbaşkanı</strong> direktif
-              yayımlar, bakanlar bütçeyi, sokakları ve diplomasiyi yönetir. Yıl sonunda gazete manşetleriyle yüzleşir, dönem bitiminde sandık
-              başına geçersiniz. <strong className="font-semibold text-gold">İktidar Barajı</strong> sıfırlanırsa koalisyon çöker: herkes kaybeder.
+            <p className="mt-4 max-w-xl text-[14px] leading-relaxed text-paper/75">
+              Discord’da konuşun, kararları aynı anda gizli verin. <strong className="font-semibold text-paper">Cumhurbaşkanı</strong> direktif verir; bakanlar ülkeyi yönetir. Dönem sonunda sandık, baraj sıfırlanırsa çöküş.
             </p>
-            <div className="mt-5 flex flex-wrap gap-2">
-              {['3–6 oyuncu', 'Eşzamanlı gizli kararlar', '5 ülke', '8 gösterge', '4 yıllık dönem', 'Duolingo tarzı terim ipuçları'].map((chip) => (
+            <div className="mt-4 flex flex-wrap gap-2">
+              {['3–6 oyuncu', 'Gizli kararlar', '5 ülke', '4 yıllık dönem'].map((chip) => (
                 <span key={chip} className="border-2 border-paper/20 bg-black/20 px-2.5 py-1 text-xs font-semibold text-paper/85">
                   {chip}
                 </span>
