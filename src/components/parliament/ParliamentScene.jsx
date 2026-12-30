@@ -519,6 +519,7 @@ function QuarterPanel({
       )}
         <div className="flex flex-wrap items-center gap-2">
           <span className="font-pixel text-[7px] uppercase tracking-wider text-gold">Çeyrek kararları</span>
+          <span className="font-crt text-[11px] leading-none text-paper/45">Amaç: barajı koru, {game.termYears} yılı tamamla</span>
           <span className="border border-paper/20 bg-black/30 px-1.5 py-0.5 font-crt text-sm leading-none text-paper/70">
             {progress.quarter}/{QUARTERS_PER_YEAR}. Çeyrek
           </span>
