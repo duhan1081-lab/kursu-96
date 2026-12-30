@@ -323,6 +323,19 @@ export default function SetupScreen({ onStart, onStartLobby, initialSetup, onOpe
                 <span className="font-crt text-base leading-none text-ink/60">3–6 kişi • aynı ekran</span>
               </div>
               <div className="grid grid-cols-4 gap-2" role="group" aria-label="Oyuncu sayısı">
+                {/* Mode */}
+                <div className="mb-4">
+                  <p className="font-pixel text-[8px] uppercase tracking-wider text-muted">Oyun Modu</p>
+                  <div className="mt-2 grid grid-cols-3 gap-2">
+                    {[{id:'quick',label:'H?zl?',desc:'2 y?l ? 1 metin'},{id:'standard',label:'Standart',desc:'4 y?l ? 3 metin'},{id:'epic',label:'Uzun',desc:'6 y?l ? 3 metin'}].map((m) => (
+                      <button key={m.id} type="button" onClick={() => setMode(m.id)} className={`border-2 px-2 py-2 text-left ${mode===m.id ? 'border-ink bg-paper shadow-stamp-sm' : 'border-ink/20 bg-ink/5 opacity-70 hover:opacity-100'}`}>
+                        <p className="font-pixel text-[8px] uppercase tracking-wider text-ink">{m.label}</p>
+                        <p className="mt-1 font-body text-[11px] text-muted">{m.desc}</p>
+                      </button>
+                    ))}
+                  </div>
+                  <label className="mt-2 flex items-center gap-2 font-body text-[12px] text-ink"><input type="checkbox" checked={guided} onChange={(e)=>setGuided(e.target.checked)} /> Rehberli mod</label>
+                </div>
                 {[3, 4, 5, 6].map((count) => (
                   <button
                     key={count}
