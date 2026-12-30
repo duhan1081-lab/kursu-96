@@ -432,6 +432,9 @@ function QuarterPanel({
   const myCards = qView.myCards ?? [];
   const cabinetStatus = qView.cabinetStatus ?? [];
   const resolution = qView.resolution;
+  const resolutionKey = resolution ? `${resolution.year}-${resolution.quarter}` : null;
+  const [dismissedResolutionKey, setDismissedResolutionKey] = useState(null);
+  const showResolutionModal = Boolean(resolution && progress.resolved && resolutionKey && dismissedResolutionKey !== resolutionKey);
   const canWrite = Boolean(myPlayer) && Boolean(effectiveActorId) && myPolicyCount < POLICY_TEXT_SLOTS && !progress.resolved;
   const hiddenChoices = game.quarterSession?.hiddenChoiceCount ?? 0;
   const hiddenWriters = game.quarterSession?.hiddenPolicyWriterCount ?? 0;
@@ -770,6 +773,7 @@ function QuarterPanel({
                   </span>
                 )}
                 <span className="block text-paper/45">Seçimlerin kimliği yıl sonunda gazetede açıklanacak.</span>
+                <button type="button" onClick={() => setDismissedResolutionKey(null)} className="mt-2 border border-gold/40 bg-gold/10 px-2 py-1 font-pixel text-[7px] uppercase tracking-wider text-gold hover:bg-gold/20">Sonuç Raporunu Aç</button>
               </div>
             ) : (
               <p className="mt-1.5 font-crt text-[12px] leading-snug text-paper/50">
@@ -804,6 +808,84 @@ function QuarterPanel({
           </div>
         </div>
       </div>
+
+      {showResolutionModal && resolution && (() => {
+        const presidentName = game.players?.find((p) => p.id === game.seats?.president)?.name || 'Cumhurbaşkanı';
+        const baraj = Number(resolution.baraj ?? 0);
+        const totalEffects = resolution.totalEffects || {};
+        const effectRows = INDICATORS
+          .map((ind) => {
+            const delta = Number(totalEffects[ind.id] ?? 0);
+            const current = game.indicators?.[ind.id];
+            return { ...ind, delta, current };
+          })
+          .filter((row) => row.delta !== 0 || ['gdp', 'inflation', 'unemployment', 'support', 'stability', 'budget'].includes(row.id))
+          .slice(0, 8);
+        const mood = baraj <= -2 ? 'bad' : baraj < 1 ? 'mid' : 'good';
+        const quote = mood === 'bad'
+          ? 'DÜZGÜN YAPIN İŞİNİZİ! Bu gidişle ülkeyi değil, birbirimizi yiyeceğiz.'
+          : mood === 'mid'
+            ? 'Toparlanın. Ülke sabır taşı değil, ben de değilim.'
+            : 'İyi iş çıkardınız. Ama gevşemek yok, gözüm üzerinizde.';
+        const quoteTone = mood === 'bad' ? 'border-brick bg-brick/10 text-[#ffb4aa]' : mood === 'mid' ? 'border-gold/40 bg-gold/10 text-[#ffe6a6]' : 'border-teal/40 bg-teal/10 text-[#b9e7b1]';
+        return (
+          <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/70 px-3 py-4">
+            <div className="max-h-[90svh] w-full max-w-2xl overflow-auto border-[3px] border-ink bg-[#f4ecd8] text-ink shadow-pixelLg">
+              <div className="flex items-start justify-between gap-3 border-b-[3px] border-ink bg-[#e8dbc0] px-4 py-3">
+                <div>
+                  <div className="font-pixel text-[8px] uppercase tracking-wider text-brick">Çeyrek Sonu Raporu • {resolution.year}. Yıl / {resolution.quarter}. Çeyrek</div>
+                  <h3 className="mt-1 font-serif text-2xl font-black leading-none">Hepinizin kararlarının sonucu</h3>
+                  <p className="mt-1 font-crt text-sm text-ink/60">{resolution.decisionCount} karar + {resolution.policyTextCount} politika metni uygulandı.</p>
+                </div>
+                <button type="button" onClick={() => setDismissedResolutionKey(resolutionKey)} className="border-2 border-ink bg-paper px-2 py-1 font-pixel text-[7px] uppercase">Kapat</button>
+              </div>
+
+              <div className="grid gap-3 p-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+                <div className="border-2 border-ink/15 bg-white/55 p-3">
+                  <div className="font-pixel text-[7px] uppercase tracking-wider text-ink/55">Gösterge Etkileri</div>
+                  <div className="mt-2 space-y-1.5">
+                    {effectRows.map((row) => {
+                      const d = row.delta;
+                      const up = d > 0;
+                      const down = d < 0;
+                      const good = row.goodDirection === 'up' ? up : row.goodDirection === 'down' ? down : false;
+                      const bad = row.goodDirection === 'up' ? down : row.goodDirection === 'down' ? up : false;
+                      return (
+                        <div key={row.id} className="flex items-center justify-between gap-2 border-b border-ink/10 pb-1 text-sm">
+                          <span className="min-w-0 truncate font-semibold text-ink/80">{row.label}</span>
+                          <span className="flex shrink-0 items-center gap-2">
+                            <span className={`font-crt ${good ? 'text-[#2f6a2b]' : bad ? 'text-brick' : 'text-ink/55'}`}>{d > 0 ? '+' : ''}{formatIndicatorValue(row.id, d)}</span>
+                            <span className="font-crt text-ink/45">→ {formatIndicatorValue(row.id, row.current ?? 0)}</span>
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-3">
+                  <div className="border-2 border-ink/15 bg-white/55 p-3">
+                    <div className="font-pixel text-[7px] uppercase tracking-wider text-ink/55">İktidar Barajı</div>
+                    <div className={`mt-2 font-pixel text-2xl ${baraj >= 0 ? 'text-[#2f6a2b]' : 'text-brick'}`}>{baraj > 0 ? '+' : ''}{baraj}</div>
+                    <div className="mt-1 font-crt text-sm text-ink/55">Mevcut baraj: {Math.round(game.powerThreshold)}</div>
+                    <div className="mt-2 font-crt text-sm text-ink/60">Halk Desteği: {formatIndicatorValue('support', game.indicators?.support ?? 0)} • GSYH: {formatIndicatorValue('gdp', game.indicators?.gdp ?? 0)}</div>
+                  </div>
+
+                  <div className={`border-2 p-3 ${quoteTone}`}>
+                    <div className="font-pixel text-[7px] uppercase tracking-wider">Cumhurbaşkanı {presidentName}</div>
+                    <p className="mt-2 font-news text-lg font-bold leading-snug">“{quote}”</p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t-2 border-ink/15 px-4 py-3">
+                <span className="font-crt text-sm text-ink/55">Sonraki adıma geçmeden önce tabloyu inceleyin.</span>
+                <button type="button" onClick={() => setDismissedResolutionKey(resolutionKey)} className="btn-pixel btn-primary !py-2 !text-[8px]">Tamam, Devam</button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }
